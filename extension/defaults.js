@@ -4,5 +4,7 @@
 const OPTION_DEFAULTS = {
 	'option@development': true,
 	'option@autoStart': false,
+	// Milliseconds the window stays open after a successful authentication
+	'option@closeDelay': 300,
 	'option@debugLogging': false
 };

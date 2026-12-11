@@ -51,6 +51,15 @@ options.forEach(option => {
 		}, false);
 	}
 });
+// How long the authenticator window stays open
+const closeDelay = document.getElementById('option@closeDelay');
+chrome.storage.local.get('option@closeDelay', (items) => {
+	closeDelay.value = String(items['option@closeDelay'] ?? OPTION_DEFAULTS['option@closeDelay']);
+});
+closeDelay.addEventListener('change', () => {
+	chrome.storage.local.set({ 'option@closeDelay': Number(closeDelay.value) });
+});
+
 document.getElementById('manageCredentials').addEventListener('click', () => {
 	chrome.tabs.create({
 		url: chrome.runtime.getURL('manager.html')

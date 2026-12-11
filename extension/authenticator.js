@@ -27,7 +27,7 @@ const setupAuthenticator = async () => {
             return result.system_credentials || [];
         }
     };
-    const result = await chrome.storage.local.get(['system_credentials', 'option@debugLogging', 'extension_salt', 'extension_ca_key', 'option@autoStart']);
+    const result = await chrome.storage.local.get(['system_credentials', 'option@debugLogging', 'extension_salt', 'extension_ca_key', 'option@autoStart', 'option@closeDelay']);
 
     // Manage extension salt
     if (result.extension_salt) {
@@ -66,6 +66,7 @@ const setupAuthenticator = async () => {
     if (result.system_credentials) authenticator.storage = result.system_credentials;
     authenticator.debugLogging = result['option@debugLogging'] === true;
     authenticator.autoStart = result['option@autoStart'] === true;
+    authenticator.closeDelay = result['option@closeDelay'] ?? OPTION_DEFAULTS['option@closeDelay'];
     return authenticator;
 };
 
@@ -247,9 +248,10 @@ const handleMessage = async (request, sender, sendResponse) => {
                 if (result.response.publicKey) responsePayload.response.publicKey = JSON.parse(window.authnTools.serialize(result.response.publicKey));
                 if (result.response.publicKeyAlgorithm) responsePayload.response.publicKeyAlgorithm = result.response.publicKeyAlgorithm;
 
-                chrome.runtime.sendMessage({ requestKey, id: request.id, status: 'completed', credential: JSON.stringify(responsePayload) });
+                // Close as soon as the page has its answer, with a moment to see that it worked
+                chrome.runtime.sendMessage({ requestKey, id: request.id, status: 'completed', credential: JSON.stringify(responsePayload) },
+                    () => setTimeout(() => window.close(), deviceInstance.closeDelay));
                 document.getElementById('status').textContent = "Operation Completed.";
-                setTimeout(() => { if (window) window.close(); }, 1500);
             }
         } catch (e) {
             console.error(e);

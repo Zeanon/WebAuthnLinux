@@ -19,6 +19,15 @@
 		}
 		.option-title { display: block; font-weight: 600; }
 		.option-desc { display: block; color: var(--muted); font-size: 12px; }
+		select {
+			flex-shrink: 0;
+			padding: 4px 6px;
+			border: 1px solid var(--border);
+			border-radius: 6px;
+			background: var(--surface);
+			color: var(--text);
+			font: inherit;
+		}
 		.switch { position: relative; flex-shrink: 0; width: 40px; height: 22px; }
 		.switch input { width: 0; height: 0; opacity: 0; }
 		.slider {
@@ -71,6 +80,20 @@
 				<input type="checkbox" id="option@autoStart">
 				<span class="slider"></span>
 			</label>
+		</div>
+
+		<div class="option">
+			<div class="option-info">
+				<label class="option-title" for="option@closeDelay">Close Window</label>
+				<span class="option-desc">How long the window stays open after signing in.</span>
+			</div>
+			<select id="option@closeDelay">
+				<option value="0">Immediately</option>
+				<option value="300">0.3 seconds</option>
+				<option value="1000">1 second</option>
+				<option value="1500">1.5 seconds</option>
+				<option value="3000">3 seconds</option>
+			</select>
 		</div>
 
 		<div class="option">
