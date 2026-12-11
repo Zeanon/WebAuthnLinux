@@ -9,7 +9,6 @@
 let options = [
 	'option@development',
 	'option@autoStart',
-	'option@instance-of-pub-key',
 	'option@debugLogging',
 ];
 
@@ -22,10 +21,11 @@ chrome.storage.local.get(options, function (items) {
 
 		if (element) {
 			// Load default value
-			element.checked = items[option] ? true : false;
+			const enabled = items[option] ?? OPTION_DEFAULTS[option];
+			element.checked = enabled ? true : false;
 
 			// Fix opacity
-			element.parentNode.parentNode.style.opacity = items[option] ? 1 : 0.6;
+			element.parentNode.parentNode.style.opacity = enabled ? 1 : 0.6;
 		}
 	});
 

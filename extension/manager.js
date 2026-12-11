@@ -42,7 +42,12 @@ async function loadCredentials() {
 
 
             // Only use as label if it looks like readable text
-            if (/^[\x20-\x7E]+$/.test(decoded)) {
+            if (credential.userName) {
+
+                credential.label = credential.userName;
+
+            }
+            else if (/^[\x20-\x7E]+$/.test(decoded)) {
 
                 credential.label = decoded;
 
@@ -58,7 +63,16 @@ async function loadCredentials() {
     });
 
     renderCredentials();
+
+    // Keep the current search applied
+    document.getElementById("searchBox")?.dispatchEvent(new Event("input"));
 }
+
+
+// Show passkeys registered or used while this page is open
+(typeof browser !== "undefined" ? browser : chrome).storage.onChanged.addListener((changes, area) => {
+    if (area === "local" && changes.system_credentials) loadCredentials();
+});
 
 
 function decodeUserHandle(value) {
@@ -109,6 +123,9 @@ function askForRename(oldName) {
 
 
         input.value = oldName;
+
+        // Escape leaves the value of the last time the dialog was closed
+        dialog.returnValue = "";
 
 
         dialog.showModal();
@@ -279,8 +296,21 @@ function renderCredentials() {
 
 
 
+        const secondFactor = credential.discoverable === false;
+
         card.innerHTML =
         `
+
+        ${secondFactor ? `
+        <div class="credential-row">
+        <div class="credential-label">
+        Type
+        </div>
+        <div class="credential-value">
+        Second-factor key, not a passkey. Deleting it breaks this login.
+        </div>
+        </div>
+        ` : ""}
 
         <div class="credential-row">
         <div class="credential-label">
@@ -407,6 +437,22 @@ function renderCredentials() {
 
 
 /*
+ * Change one entry on the current list, never on the one loaded earlier
+ */
+
+function updateStoredCredentials(change) {
+
+    return navigator.locks.request("system_credentials", async () => {
+        const result = await storage.get("system_credentials");
+        const list = result.system_credentials || [];
+        change(list);
+        await storage.set({ system_credentials: list });
+    });
+
+}
+
+
+/*
  * Delete credential
  */
 
@@ -421,7 +467,10 @@ async function deleteCredential(index) {
     await askForDelete(
         "Delete credential for " +
         credential.host +
-        "?"
+        "?" +
+        (credential.discoverable === false
+            ? " It is a second-factor key: that login will stop working."
+            : "")
     );
 
 
@@ -430,15 +479,13 @@ async function deleteCredential(index) {
 
 
 
-    credentials.splice(index,1);
-
-
-    await storage.set({
-        system_credentials: credentials
+    await updateStoredCredentials(list => {
+        const i = list.findIndex(item => item.keyid === credential.keyid);
+        if (i >= 0) list.splice(i, 1);
     });
 
 
-    renderCredentials();
+    await loadCredentials();
 
 }
 
@@ -475,12 +522,9 @@ async function renameCredential(index) {
     }
 
 
-    credential.label =
-    newName.trim();
-
-
-    await storage.set({
-        system_credentials: credentials
+    await updateStoredCredentials(list => {
+        const entry = list.find(item => item.keyid === credential.keyid);
+        if (entry) entry.label = newName.trim();
     });
 
 
@@ -566,6 +610,11 @@ document
     }
 );
 
+
+
+document
+.getElementById("refreshButton")
+?.addEventListener("click", loadCredentials);
 
 
 /*
