@@ -7,10 +7,16 @@ import os
 import subprocess
 import hashlib
 import base64
+import select
+import signal
+import tempfile
+import time
 
 # Configuration
 CONFIG_DIR = os.path.expanduser("~/.config/webauthnlinux")
 KEY_FILE = os.path.join(CONFIG_DIR, "master.key")
+FPRINTD_VERIFY = "/usr/bin/fprintd-verify"
+VERIFY_TIMEOUT = 60  # seconds
 
 def get_message():
     """Read a message from stdin (length-prefixed JSON)."""
@@ -29,21 +35,81 @@ def send_message(message_content):
     sys.stdout.buffer.write(encoded_content)
     sys.stdout.buffer.flush()
 
+def write_key(fd, key):
+    """Write the key to an open file descriptor and make sure it is on disk."""
+    with os.fdopen(fd, "wb") as f:
+        f.write(key)
+        f.flush()
+        os.fsync(f.fileno())
+
 def ensure_master_key():
     """Ensure the master key exists securely."""
-    if not os.path.exists(CONFIG_DIR):
-        os.makedirs(CONFIG_DIR, mode=0o700)
+    os.makedirs(CONFIG_DIR, mode=0o700, exist_ok=True)
 
-    if os.path.exists(KEY_FILE):
-        with open(KEY_FILE, "rb") as f:
-            return f.read().hex()
-    else:
-        # Generate new random key
+    # An empty file is left over from an interrupted first start. Nothing was
+    # encrypted with it, so it can be replaced
+    if os.path.exists(KEY_FILE) and os.path.getsize(KEY_FILE) == 0:
+        os.remove(KEY_FILE)
+
+    if not os.path.exists(KEY_FILE):
+        # mkstemp creates the file readable by us only. Linking makes the complete
+        # key appear at once and never overwrites one another process created
         key = os.urandom(32)
-        with open(KEY_FILE, "wb") as f:
-            f.write(key)
-        os.chmod(KEY_FILE, 0o600)
-        return key.hex()
+        fd, temp_file = tempfile.mkstemp(dir=CONFIG_DIR)
+        try:
+            write_key(fd, key)
+            os.link(temp_file, KEY_FILE)
+        except FileExistsError:
+            pass
+        except OSError:
+            # The file system has no hard links: create the file directly instead
+            try:
+                write_key(os.open(KEY_FILE, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), key)
+            except FileExistsError:
+                pass
+        finally:
+            os.unlink(temp_file)
+
+    with open(KEY_FILE, "rb") as f:
+        return f.read().hex()
+
+def browser_gone():
+    """True once the browser has closed our stdin, e.g. because the window was closed."""
+    poller = select.poll()
+    poller.register(sys.stdin.fileno(), select.POLLIN)
+    for _, event in poller.poll(0):
+        if event & (select.POLLHUP | select.POLLERR):
+            return True
+        if event & select.POLLIN:
+            # Nothing else is sent while we wait, so readable means end of file
+            return not os.read(sys.stdin.fileno(), 1)
+    return False
+
+def run_verify():
+    """Run fprintd-verify, and stop it as soon as nobody waits for the result.
+
+    A forgotten fprintd-verify keeps the reader claimed for the next request.
+    """
+    process = subprocess.Popen(
+        [FPRINTD_VERIFY, '-f', 'any'],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True
+    )
+    deadline = time.monotonic() + VERIFY_TIMEOUT
+    try:
+        while True:
+            try:
+                stdout, stderr = process.communicate(timeout=0.2)
+                return process.returncode, stdout, stderr
+            except subprocess.TimeoutExpired:
+                if browser_gone() or time.monotonic() > deadline:
+                    return None, "", "Cancelled or timed out"
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait()
 
 def verify_fingerprint():
     """Invoke fprintd-verify to check user identity."""
@@ -55,17 +121,13 @@ def verify_fingerprint():
         # NOTE: fprintd-verify usually writes to stdout/stderr.
         # Since we are communicating over stdin/stdout with the browser,
         # we MUST capture or redirect subprocess IO to avoid corrupting the stream.
-        result = subprocess.run(
-            ['/usr/bin/fprintd-verify', '-f', 'any'],
-            capture_output=True,
-            text=True
-        )
+        returncode, stdout, stderr = run_verify()
 
         # Check for success string usually present in fprintd output
-        if result.returncode == 0 and ("verify-match" in result.stdout or "verify-match" in result.stderr):
+        if returncode == 0 and ("verify-match" in stdout or "verify-match" in stderr):
             return True, "Verified"
         else:
-            return False, f"Failed: {result.stderr or result.stdout}"
+            return False, f"Failed: {stderr or stdout}"
 
     except FileNotFoundError:
         return False, "fprintd-verify not found. Install fprintd?"
@@ -73,6 +135,9 @@ def verify_fingerprint():
         return False, str(e)
 
 def main():
+    # Unwind on termination, so that run_verify() can stop its child
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
+
     while True:
         try:
             message = get_message()
