@@ -23,9 +23,6 @@ chrome.storage.local.get(options, function (items) {
 			// Load default value
 			const enabled = items[option] ?? OPTION_DEFAULTS[option];
 			element.checked = enabled ? true : false;
-
-			// Fix opacity
-			element.parentNode.parentNode.style.opacity = enabled ? 1 : 0.6;
 		}
 	});
 
@@ -50,8 +47,6 @@ options.forEach(option => {
 			let obj = {};
 			obj[option] = this.checked;
 			chrome.storage.local.set(obj, () => { });
-			// Fix opacity
-			this.parentNode.parentNode.style.opacity = this.checked ? 1 : 0.6;
 			console.log(option, this.checked);
 		}, false);
 	}

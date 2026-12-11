@@ -298,118 +298,30 @@ function renderCredentials() {
 
         const secondFactor = credential.discoverable === false;
 
+        const row = (name, value) => `
+        <div class="credential-row">
+            <div class="credential-label">${name}</div>
+            <div class="credential-value">${escapeHtml(value)}</div>
+        </div>`;
+
         card.innerHTML =
         `
-
-        ${secondFactor ? `
-        <div class="credential-row">
-        <div class="credential-label">
-        Type
+        <div class="card-head">
+            <div>
+                <div class="card-title">${escapeHtml(credential.label || "Unnamed")}</div>
+                <div class="card-site">${escapeHtml(credential.host || "")}</div>
+            </div>
+            <div class="credential-actions">
+                <button class="btn" data-action="rename">Rename</button>
+                <button class="btn action-delete" data-action="delete">Delete</button>
+            </div>
         </div>
-        <div class="credential-value">
-        Second-factor key, not a passkey. Deleting it breaks this login.
-        </div>
-        </div>
-        ` : ""}
-
-        <div class="credential-row">
-        <div class="credential-label">
-        RP
-        </div>
-        <div class="credential-value">
-        ${escapeHtml(credential.host || "")}
-        </div>
-        </div>
-
-
-        <div class="credential-row">
-        <div class="credential-label">
-        Credential ID
-        </div>
-        <div class="credential-value">
-        ${escapeHtml(credential.keyid || "")}
-        </div>
-        </div>
-
-
-        <div class="credential-row">
-        <div class="credential-label">
-        Label
-        </div>
-
-        <div class="credential-value">
-        ${escapeHtml(
-            credential.label || "Unnamed"
-        )}
-        </div>
-        </div>
-
-
-        <div class="credential-row">
-        <div class="credential-label">
-        User Handle
-        </div>
-
-        <div class="credential-value">
-        ${escapeHtml(
-            displayUserHandle(
-                credential.userHandle || credential.user_handle
-            )
-        )}
-        </div>
-        </div>
-
-
-        <div class="credential-row">
-        <div class="credential-label">
-        Created
-        </div>
-        <div class="credential-value">
-        ${formatDate(credential.created)}
-        </div>
-        </div>
-
-
-        <div class="credential-row">
-        <div class="credential-label">
-        Last Used
-        </div>
-        <div class="credential-value">
-        ${formatDate(credential.lastUsed)}
-        </div>
-        </div>
-
-
-        <div class="credential-row">
-        <div class="credential-label">
-        Sign Count
-        </div>
-        <div class="credential-value">
-        ${credential.signCount || 0}
-        </div>
-        </div>
-
-
-
-        <div class="credential-actions">
-
-        <button
-        class="action-button"
-        title="edit Label"
-        data-action="rename">
-        ✏️
-        </button>
-
-
-        <button
-        class="action-button action-delete"
-        title="Delete Credential"
-        data-action="delete">
-        🗑️
-        </button>
-
-        </div>
-
+        ${secondFactor ? `<div class="badge">Second-factor key, not a passkey. Deleting it breaks this login.</div>` : ""}
+        ${row("User handle", displayUserHandle(credential.userHandle || credential.user_handle))}
+        ${row("Credential ID", credential.keyid || "")}
+        ${row("Created", formatDate(credential.created))}
+        ${row("Last used", formatDate(credential.lastUsed))}
+        ${row("Sign count", credential.signCount || 0)}
         `;
 
 

@@ -5,96 +5,61 @@
     <meta charset="UTF-8">
     <title>WebAuthnLinux Authenticator</title>
 
-    <style>
-        html {
-            width: 100%;
-            min-height: 100%;
-            margin: 0;
-            padding: 0;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            background-color: #383E42;
-        }
+    <link rel="stylesheet" href="theme.css">
 
+    <style>
         body {
-            box-sizing: border-box;
-            width: 100%;
-            max-width: 425px;
-            margin: 0;
-            padding: 12px;
-            font-family: system-ui, -apple-system, sans-serif;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            min-height: 100vh;
+            max-width: 440px;
+            margin: 0 auto;
+            padding: 12px 20px 10px;
             text-align: center;
         }
-
-        h2 {
-            color: lightgray;
-            font-size: 24px;
-            margin: 8px 0 4px 0;
-        }
-
-        .origin {
-            color: white;
-            font-size: 16px;
-            margin-bottom: 4px;
-            overflow-wrap: anywhere;
-        }
-
-        .status {
-            font-size: 14px;
-            margin: 0 0 20px 0;
-            font-weight: bold;
-            color: lightgray;
-        }
-
-        .error {
-            color: red;
-        }
-
-        #unlock-btn {
-            display: none;
-            padding: 10px 20px;
-            font-size: 22px;
-            cursor: pointer;
-            color: whitesmoke;
-            background-color: gray;
-            border-radius: 12px;
-            border: none;
-            font-weight: bold;
-        }
-
+        .brand { color: var(--muted); font-size: 13px; }
+        .brand img { width: 18px; height: 18px; }
+        /* As wide as the logo, so that the name itself is centred */
+        .brand::after { content: ""; width: 18px; }
+        .origin { margin-top: 10px; font-size: 26px; font-weight: 600; overflow-wrap: anywhere; }
+        .status { margin: 4px 0 14px; color: var(--muted); }
+        .error { color: var(--danger-text); }
+        #action-area { display: flex; flex: 1; flex-direction: column; align-items: center; width: 100%; }
+        #unlock-btn { display: none; margin-top: 28px; padding: 11px 24px; font-size: 16px; }
+        #accounts { width: 100%; }
         #accounts button {
-            display: block;
+            display: flex;
+            justify-content: space-between;
+            align-items: baseline;
+            gap: 12px;
             width: 100%;
-            margin: 6px 0;
-            padding: 8px;
-            font-size: 15px;
-            cursor: pointer;
-            border: none;
-            border-radius: 8px;
-            color: whitesmoke;
-            background-color: gray;
+            margin-bottom: 6px;
+            text-align: left;
         }
-
+        .account-name { overflow-wrap: anywhere; }
+        .account-date { flex-shrink: 0; color: var(--muted); font-size: 12px; font-weight: 400; }
         #fallback-btn {
             display: none;
-            margin-top: 12px;
-            font-size: 14px;
-            cursor: pointer;
+            margin-top: auto;
+            padding: 8px 0 0;
             border: none;
             background: none;
-            color: lightgray;
+            color: var(--muted);
+            font: inherit;
+            font-size: 13px;
             text-decoration: underline;
+            cursor: pointer;
         }
     </style>
 </head>
 
 <body>
-    <h2>WebAuthnLinux Authenticator</h2>
+    <h1 class="brand"><img src="icons/icon_48.png" alt="">WebAuthnLinux</h1>
     <div id="origin" class="origin"></div>
     <div id="status" class="status">Waiting for requests...</div>
     <div id="action-area">
-        <button id="unlock-btn">
+        <button id="unlock-btn" class="btn primary">
             Unlock with Fingerprint
         </button>
         <div id="accounts"></div>

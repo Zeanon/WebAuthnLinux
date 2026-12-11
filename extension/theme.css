@@ -1,0 +1,89 @@
+/* Colours and controls shared by the popup, the authenticator window and the manager */
+:root {
+	color-scheme: dark;
+	--bg: #383e42;
+	--surface: #434a4f;
+	--surface-hover: #4d555b;
+	--border: #565e65;
+	--text: #f1f3f5;
+	--muted: #bcc3ca;
+	--accent: #6c757d;
+	--accent-hover: #788189;
+	--danger: #c92a3a;
+	--danger-text: #ff9aa2;
+	--radius: 10px;
+}
+
+* {
+	box-sizing: border-box;
+}
+
+body {
+	margin: 0;
+	background: var(--bg);
+	color: var(--text);
+	font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+a {
+	color: var(--muted);
+}
+
+a:hover {
+	color: var(--text);
+}
+
+.brand {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	margin: 0;
+	font-size: 16px;
+	font-weight: 600;
+}
+
+.brand img {
+	width: 24px;
+	height: 24px;
+}
+
+.btn {
+	padding: 8px 16px;
+	border: 1px solid var(--border);
+	border-radius: var(--radius);
+	background: var(--surface);
+	color: var(--text);
+	font: inherit;
+	font-weight: 600;
+	cursor: pointer;
+}
+
+.btn:hover {
+	background: var(--surface-hover);
+}
+
+.btn.primary {
+	border-color: var(--accent);
+	background: var(--accent);
+}
+
+.btn.primary:hover {
+	background: var(--accent-hover);
+}
+
+.btn.danger {
+	border-color: var(--danger);
+	background: var(--danger);
+}
+
+.btn:disabled {
+	opacity: 0.7;
+	cursor: default;
+}
+
+.btn:focus-visible,
+input:focus-visible,
+input:focus-visible + .slider {
+	outline: 2px solid var(--muted);
+	outline-offset: 2px;
+}

@@ -178,8 +178,14 @@ const chooseCredential = (entries) => new Promise(resolve => {
     document.getElementById('status').textContent = "Choose an account";
     for (const entry of entries) {
         const button = document.createElement('button');
-        const created = entry.created ? ` (created ${new Date(entry.created).toLocaleString()})` : '';
-        button.textContent = accountName(entry) + created;
+        button.className = 'btn';
+        const name = document.createElement('span');
+        name.className = 'account-name';
+        name.textContent = accountName(entry);
+        const date = document.createElement('span');
+        date.className = 'account-date';
+        date.textContent = entry.created ? new Date(entry.created).toLocaleString() : '';
+        button.append(name, ' ', date);
         button.addEventListener('click', () => {
             list.replaceChildren();
             resolve(entry);
