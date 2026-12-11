@@ -36,6 +36,15 @@ usage() {
     exit 1
 }
 
+# The browser only reads manifest.json, which is also a tracked file
+warn_manifest_changed()
+{
+    if [ -d "$SCRIPT_DIR/../.git" ]; then
+        echo "NOTE: extension/manifest.json is tracked by git and now differs per browser."
+        echo "Check 'git diff extension/manifest.json' before you commit it."
+    fi
+}
+
 prepare_firefox_extension()
 {
     echo ""
@@ -55,6 +64,7 @@ echo ""
 
     echo "Created Firefox/Librewolf manifest:"
     echo "  $EXTENSION_DIR/manifest.json"
+    warn_manifest_changed
     echo "NOTE: Do not run Firefox and Chrome installs at the same time."
     echo "Install one after the other."
 
@@ -77,7 +87,7 @@ echo ""
     echo "Permanent installation depends on Firefox extension signing requirements."
     echo "Unsigned XPI files often work in LibreWolf, Firefox Developer Edition, Firefox Nightly,"
     echo "and less likely for Firefox installations configured to allow unsigned extensions (Tested: Kubuntu Firefox works)."
-    echo "1. Create/install the provided WebAuthnLinux XPI package."
+    echo "1. Build the XPI package: run 'make build' in the project folder."
     echo "2. Open Firefox/LibreWolf."
     echo "3. Go to:"
     echo "     about:config"
@@ -87,7 +97,7 @@ echo ""
     echo "4. Select (from top right gear icon):"
     echo "     Install Add-on From File"
     echo "5. Select:"
-    echo "     /WebAuthnLinux/webauthnlinux.xpi"
+    echo "     $(cd "$SCRIPT_DIR/.." && pwd)/WebAuthnLinux-Extension.xpi"
     echo ""
 }
 
@@ -110,6 +120,7 @@ prepare_chrome_extension()
 
     echo "Created Chrome manifest:"
     echo "  $EXTENSION_DIR/manifest.json"
+    warn_manifest_changed
     echo "NOTE: Do not run Firefox and Chrome installs at the same time."
     echo "Install one after the other."
 
@@ -124,6 +135,10 @@ prepare_chrome_extension()
     echo "     $EXTENSION_DIR"
     echo "6. Copy the Extension ID shown"
     echo ""
+
+    if [ -n "$CHROME_ID" ]; then
+        return
+    fi
 
     echo "The Chromium-family native messaging manifest requires the extension ID."
     echo "This ID comes from the browser extension you just loaded."
@@ -193,42 +208,6 @@ if [ "$DO_FIREFOX" = false ] && [ "$DO_CHROME" = false ]; then
         esac
     done
 
-echo ""
-echo "CRITICALLY IMPORTANT"
-echo "--------------------"
-echo ""
-echo "This installer currently supports the GitHub branch:"
-echo ""
-echo "    webauthn-credential-manager"
-echo ""
-echo "Do NOT install from the default 'main' branch."
-echo "Installing the wrong branch will leave incompatible"
-echo "extension files, manifests, or native messaging hosts"
-echo "on your system, producing extension errors when you later"
-echo "install the correct branch."
-echo ""
-echo "If you previously installed the wrong branch:"
-echo "  1. Remove the existing WebAuthnLinux extension (Search your entire drive for files)."
-echo "  2. Remove the native messaging host (Search your entire drive for files)."
-echo "  3. Clone the correct branch again."
-echo ""
-
-    if [ -d "$SCRIPT_DIR/../.git" ]; then
-        CURRENT_BRANCH=$(git -C "$SCRIPT_DIR/.." branch --show-current 2>/dev/null)
-
-        if [ -n "$CURRENT_BRANCH" ]; then
-            echo ""
-            echo "Git branch detected:"
-            echo "    $CURRENT_BRANCH"
-
-            if [ "$CURRENT_BRANCH" != "webauthn-credential-manager" ]; then
-                echo ""
-                echo "WARNING: This is not the tested branch."
-            fi
-            echo ""
-        fi
-    fi
-
     read -p "Continue? [Y/n] " RESP
 
     if [[ "$RESP" =~ ^[Nn]$ ]]; then
@@ -245,7 +224,7 @@ if [ "$DO_FIREFOX" = true ]; then
     prepare_firefox_extension
 fi
 
-if [ "$DO_CHROME" = true ] && [ -z "$CHROME_ID" ]; then
+if [ "$DO_CHROME" = true ]; then
     prepare_chrome_extension
 fi
 
@@ -292,6 +271,12 @@ if [ "$DO_FIREFOX" = true ]; then
 
     mkdir -p "$HOME/.mozilla/native-messaging-hosts"
     DIRS+=("$HOME/.mozilla/native-messaging-hosts")
+
+    # LibreWolf keeps its own directory
+    if [ -d "$HOME/.librewolf" ]; then
+        mkdir -p "$HOME/.librewolf/native-messaging-hosts"
+        DIRS+=("$HOME/.librewolf/native-messaging-hosts")
+    fi
 
 fi
 
