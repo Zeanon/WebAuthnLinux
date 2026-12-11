@@ -27,6 +27,9 @@ window.AuthnDevice = (function (localURL) {
 		this.storage = [];
 		this.handleStorage = false;
 		this.askmasterkey = false;
+		// Optional async (entries) => entry, asked when several accounts match
+		this.chooseCredential = null;
+		this.userName = null;
 
 		// Default AAGUID
 		// 16-byte opaque authenticator identifier
@@ -76,7 +79,6 @@ window.AuthnDevice = (function (localURL) {
 	// e.g. authenticator.doTesting('aaguid', ''); // Set another AAGUID
 	AuthnDevice.prototype.doTesting = function (id, value) {
 		if (!this.testing.hasOwnProperty(id)) return;
-		console.log('Setting testing value "' + id + '" to ' + JSON.stringify(value) + '');
 		this.testing[id] = value;
 	};
 
@@ -112,7 +114,6 @@ window.AuthnDevice = (function (localURL) {
 		this.caPrivateKeyJwk = jwk;
 		this.caPrivateKey = null;
 	};
-
 
 	// Set the relay party URL if not by the options
 	AuthnDevice.prototype.setLocalUrl = function (url) {
@@ -247,19 +248,16 @@ window.AuthnDevice = (function (localURL) {
 		} catch (e) {
 			// Try legacy salt if decryption fails
 			if (this.legacyMasterkeySalt) {
-				console.log('[Auth] Decryption failed, trying legacy salt fallback...');
 				try {
 					let legacyKey = await this._getDerivedKey(true);
 					if (legacyKey) {
 						message = await window.crypto.subtle.decrypt({ name: 'AES-GCM', iv: iv }, legacyKey, cipher.slice(12, cipher.length).buffer);
 					}
 				} catch (ee) {
-					console.log('[Auth] Legacy salt fallback also failed.');
 				}
 			}
 
 			if (!message) {
-				console.log(e);
 				return false;
 			}
 		}
@@ -269,7 +267,6 @@ window.AuthnDevice = (function (localURL) {
 			message = Array.from(new Uint8Array(message)).map(function (c) { return String.fromCharCode(c); }).join('');
 			data = JSON.parse(message);
 		} catch (e) {
-			console.log(e);
 			return false;
 		}
 		// Check if values do not exist
@@ -316,7 +313,6 @@ window.AuthnDevice = (function (localURL) {
 		this.cose_key = await Algorithms.CryptoKey2COSEKey(this.public_key);
 	};
 
-
 	AuthnDevice.prototype._cred_init = async function (rp_id, user_handle = null, key_id = null, alg = null) {
 		// Set Relay Party ID
 		this.rp_id = rp_id;
@@ -357,117 +353,88 @@ window.AuthnDevice = (function (localURL) {
 		//window.crypto.getRandomValues(this.credential_id);
 	};
 
-	AuthnDevice.prototype._saveResidentKey = async function (host) {
+	AuthnDevice.prototype._updateStorage = async function (mutate) {
+		const update = async () => {
+			if (this.handleStorage) this.storage = await this.handleStorage();
+			mutate(this.storage);
+			if (this.handleStorage) await this.handleStorage(this.storage);
+		};
+		return navigator.locks ? navigator.locks.request('system_credentials', update) : update();
+	};
+
+	AuthnDevice.prototype._saveResidentKey = async function (host, discoverable = true) {
 		// Get wrapped key and generate hash as id
 		let wrappedKey = this.credential_id;
 		// Resident keys use a hash of the credential id as a credential id
 		this.credential_id = await window.crypto.subtle.digest('SHA-256', this.credential_id);
-		// Save key info
-		// Load existing storage
-		if (this.handleStorage) this.storage = await this.handleStorage();
-		this.storage.push({
+		const entry = {
 			host: host,
+			discoverable,
 			keyid: window.authnTools.uint8ArrayToBase64url(new Uint8Array(this.credential_id)),
 			masterKeySalt: window.authnTools.uint8ArrayToBase64url(this.masterkeysalt),
 			wrappedKey: window.authnTools.uint8ArrayToBase64url(new Uint8Array(wrappedKey)),
 
 			userHandle: this.user_handle
-				? window.authnTools.uint8ArrayToBase64url(
-				new Uint8Array(this.user_handle)
-			)
-			: null,
+				? window.authnTools.uint8ArrayToBase64url(new Uint8Array(this.user_handle))
+				: null,
+			userName: this.userName || null,
 
 			// Credential management metadata
 			created: Date.now(),
 			lastUsed: null,
 			signCount: 0
-
-		});
+		};
 		// Persist
-		if (this.handleStorage) await this.handleStorage(this.storage);
+		await this._updateStorage(list => {
+			// An authenticator keeps one discoverable passkey per account: the new one replaces it
+			if (discoverable && entry.userHandle) {
+				for (let i = list.length - 1; i >= 0; i--) {
+					if (list[i].host === host && list[i].userHandle === entry.userHandle && list[i].discoverable !== false) {
+						// Keep the name the user gave the account
+						if (list[i].label) entry.label = list[i].label;
+						list.splice(i, 1);
+					}
+				}
+			}
+			list.push(entry);
+		});
 	};
 
 	AuthnDevice.prototype._cred_init_with_ResidentKey = async function (rp_id, user_handle = null, key_id = null) {
 		if (this.handleStorage) this.storage = await this.handleStorage();
 
 		// Normalise key_id for storage comparison
-		if (key_id instanceof ArrayBuffer) {
+		if (key_id !== null && typeof key_id !== 'string') {
 			key_id = window.authnTools.uint8ArrayToBase64url(new Uint8Array(key_id));
 		}
 
-		console.log("RESIDENT LOOKUP:", {
-			rp_id,
-			key_id,
-			storageCount: this.storage.length
+		// Newest first
+		const matches = this.storage
+			.filter(entry => entry.host === rp_id && (key_id === null ? entry.discoverable !== false : entry.keyid === key_id))
+			.reverse();
+		if (matches.length === 0) return false;
+
+		// Several accounts on one site: let the user choose
+		const credentials = key_id === null && matches.length > 1 && this.chooseCredential
+			? await this.chooseCredential(matches)
+			: matches[0];
+
+		this.currentCredential = credentials;
+		await this._updateStorage(list => {
+			const entry = list.find(item => item.keyid === credentials.keyid);
+			if (entry) entry.lastUsed = Date.now();
 		});
 
-				// Search storage
-		//console.log('Storage', this.storage);
-		for (let i = this.storage.length - 1; i >= 0; i--) {
-			//console.log('Checking', this.storage[i].host, rp_id, this.storage[i].keyid, key_id);
-			console.log("Checking:", {
-				index: i,
-				host: this.storage[i].host,
-				keyid: this.storage[i].keyid,
-				matchHost: this.storage[i].host === rp_id,
-				matchKey: key_id === null || this.storage[i].keyid === key_id
-			});
-			// If key found in storage
-			if (this.storage[i].host === rp_id && (key_id === null || this.storage[i].keyid === key_id)) {
-				console.log("RESIDENT KEY MATCH FOUND:", this.storage[i]);
-				let credentials = this.storage[i];
-				//console.log('Webpage match', credentials);
+		let wrappedKey = window.authnTools.base64urlToUint8Array(credentials.wrappedKey);
+		// Restore key salt
+		this.masterkeysalt = window.authnTools.base64urlToUint8Array(credentials.masterKeySalt);
+		if (!await this._cred_init(rp_id, user_handle, wrappedKey)) return false;
 
-				this.currentCredential = credentials;
-
-				// Update last used time
-				credentials.lastUsed = Date.now();
-
-				// Ensure signCount exists for old credentials
-				if (!("signCount" in credentials)) {
-					credentials.signCount = 0;
-				}
-
-				// Save updated metadata
-				if (this.handleStorage) {
-					await this.handleStorage(this.storage);
-				}
-
-				let wrappedKey = window.authnTools.base64urlToUint8Array(credentials.wrappedKey);
-				// Restore key salt
-				this.masterkeysalt = window.authnTools.base64urlToUint8Array(credentials.masterKeySalt);
-				// Init credentials
-				let r = await this._cred_init(rp_id, user_handle, wrappedKey);
-				// Resident keys use a different credential id than the original credential id
-			if (r) {
-				if (key_id === null) {
-					//key_id = window.authnTools.base64urlToUint8Array(credentials.keyid);
-					key_id = new Uint8Array(await window.crypto.subtle.digest('SHA-256', wrappedKey));
-				}
-				console.log("KEY ID BEFORE ASSIGN:", {
-					type: Object.prototype.toString.call(key_id),
-							length: key_id?.byteLength || key_id?.length,
-							value: key_id
-				});
-
-				if (typeof key_id === "string") {
-					this.credential_id = window.authnTools.base64urlToUint8Array(key_id);
-				} else {
-					this.credential_id = new Uint8Array(key_id);
-				}
-
-				console.log("RESIDENT KEY INITIALISED:", {
-					credential_id:
-					window.authnTools.uint8ArrayToBase64url(
-						new Uint8Array(this.credential_id)
-					)
-				});
-			}
-			return r;
-			}
-		}
-		console.log("NO RESIDENT KEY FOUND");
-		return false;
+		// Resident keys use a different credential id than the original credential id
+		this.credential_id = key_id === null
+			? new Uint8Array(await window.crypto.subtle.digest('SHA-256', wrappedKey))
+			: window.authnTools.base64urlToUint8Array(key_id);
+		return true;
 	};
 
 	AuthnDevice.prototype._concatUint8Arrays = function () {
@@ -535,14 +502,6 @@ window.AuthnDevice = (function (localURL) {
 		if (algs.length < 1) throw new Error('Requested pubKeyCredParams does not contain supported type');
 		let keyPairAlg = algs[0].alg;
 
-		console.log(
-			JSON.stringify(
-				options.publicKey.authenticatorSelection,
-				null,
-				2
-			)
-		);
-
 		// Check if Resident Key (Discoverable Credential) is required or preferred.
 		// Newer WebAuthn uses residentKey while older implementations use requireResidentKey.
 		let requestResidentKey = false;
@@ -590,15 +549,6 @@ window.AuthnDevice = (function (localURL) {
 		// Always work with a Uint8Array
 		if (userId instanceof ArrayBuffer) userId = new Uint8Array(userId);
 
-		console.log("REGISTER USER ID TYPE:", userId.constructor.name);
-		console.log("REGISTER USER ID LENGTH:", userId.byteLength);
-		console.log(
-			"REGISTER USER ID HEX:",
-			Array.from(userId)
-			.map(b => b.toString(16).padStart(2, "0"))
-			.join("")
-		);
-
 		// Testing override
 		if (this.testing.userId) {
 			if (this.testing.userId instanceof ArrayBuffer) {
@@ -612,25 +562,20 @@ window.AuthnDevice = (function (localURL) {
 			}
 		}
 
-		console.log("FINAL USER ID TYPE:", userId.constructor.name);
-		console.log("FINAL USER ID LENGTH:", userId.byteLength);
-		console.log(
-			"FINAL USER ID HEX:",
-			Array.from(userId)
-			.map(b => b.toString(16).padStart(2, "0"))
-			.join("")
-		);
+		// Refuse to register twice for an account the site already knows
+		for (const excluded of options.publicKey.excludeCredentials || []) {
+			if (excluded.type !== 'public-key' || !excluded.id) continue;
+			const id = window.authnTools.uint8ArrayToBase64url(new Uint8Array(excluded.id));
+			if (this.handleStorage) this.storage = await this.handleStorage();
+			if (this.storage.some(entry => entry.host === rpid && entry.keyid === id)
+				|| await this._cred_init(rpid, null, excluded.id)) {
+				throw new DOMException('This device is already registered for this account', 'InvalidStateError');
+			}
+		}
 
 		// Prepare new key
+		this.userName = options.publicKey.user.name;
 		await this._cred_init(rpid, userId, null, keyPairAlg);
-
-		console.log("CREATE KEY STATE:", {
-			credential_id: window.authnTools.uint8ArrayToBase64url(new Uint8Array(this.credential_id)),
-					rp_id: this.rp_id,
-					private_key: this.private_key,
-						public_key: this.public_key,
-							cose_key: this.cose_key
-		});
 
 		// Determine whether to save as a discoverable (resident) credential
 		const resident = options.publicKey.authenticatorSelection?.residentKey;
@@ -640,16 +585,10 @@ window.AuthnDevice = (function (localURL) {
 		resident === "preferred" ||
 		resident === "required";
 
-		console.log("CREATE:", {
-			rpid: rpid,
-			requireResidentKey: requestResidentKey,
-			residentKey: resident,
-			shouldSave: shouldSave,
-			selection: options.publicKey.authenticatorSelection
-		});
-
 		// Save resident key
-		if (shouldSave) await this._saveResidentKey(rpid);
+		// A wrapped RSA key is longer than the 1023 bytes allowed for a credential id,
+		// so it is stored here too, but not offered as a discoverable account
+		if (shouldSave || this.credential_id.byteLength > 1023) await this._saveResidentKey(rpid, shouldSave);
 
 		// Get credential id
 		let credential_id = new Uint8Array(this.credential_id);
@@ -675,10 +614,6 @@ window.AuthnDevice = (function (localURL) {
 		client_data = JSON.stringify(client_data);
 		client_data = new TextEncoder().encode(client_data);
 
-		console.log("CREATED CREDENTIAL ID:",
-					window.authnTools.uint8ArrayToBase64url(this.credential_id)
-		);
-
 		// hash the message
 		let rp_id_hash = new Uint8Array(await window.crypto.subtle.digest('SHA-256', new TextEncoder().encode(this.rp_id)));
 		let flags = new Uint8Array([this._flags({ uv: true, up: true, at: true })]);
@@ -686,17 +621,6 @@ window.AuthnDevice = (function (localURL) {
 		let credential_id_length = window.authnTools.intToUint8Array(credential_id.length, 2, true);
 		let cose_key = new Uint8Array(window.CBOR.encode(this.cose_key));
 		let authData = this._concatUint8Arrays(rp_id_hash, flags, sign_count, this._getAAGUID(), credential_id_length, credential_id, cose_key);
-
-		console.log("CREATE AUTH DATA LENGTH:", authData.length);
-		console.log("CREATE AAGUID:", this._getAAGUID());
-		console.log("CREATE FLAGS:", flags);
-		console.log("CREATE COSE KEY:", cose_key);
-		console.log(
-			"CREATE COSE KEY HEX:",
-			Array.from(cose_key)
-			.map(b => (b & 0xff).toString(16).padStart(2,'0'))
-			.join('')
-		);
 
 		// Attestation object
 		let attestation_object = {
@@ -766,7 +690,7 @@ window.AuthnDevice = (function (localURL) {
 		if (this.askmasterkey) this.clearMasterKey();
 
 		// Return Credentials
-		return new (VirtualPublicKeyCredential())({
+		const credential = new (VirtualPublicKeyCredential())({
 			'id': window.authnTools.uint8ArrayToBase64url(credential_id),
 			'rawId': credential_id.buffer.slice(0),
 			'response': {
@@ -776,8 +700,17 @@ window.AuthnDevice = (function (localURL) {
 			'type': 'public-key',
 
 			// Extensions
-			'getClientExtensionResults': {}
+			'getClientExtensionResults': options.publicKey.extensions?.credProps ? { credProps: { rk: shouldSave } } : {}
 		});
+
+		let spki = null;
+		try { spki = await crypto.subtle.exportKey('spki', this.public_key); } catch (e) { /* no SPKI form (FALCON) */ }
+		Object.assign(credential.response, {
+			authenticatorData: authData.slice().buffer,
+			publicKey: spki,
+			publicKeyAlgorithm: keyPairAlg
+		});
+		return credential;
 	};
 
 	AuthnDevice.prototype.get = async function (options, _origin) {
@@ -841,17 +774,13 @@ window.AuthnDevice = (function (localURL) {
 					)
 						return true;
 				}
+				return false;
 			}
-			// Check resident key
-			if (await this._cred_init_with_ResidentKey(rpid))
-				return true;
-			return false;
+			// No list given: any discoverable credential of this site
+			return await this._cred_init_with_ResidentKey(rpid);
 		})(options.publicKey.allowCredentials)) {
 			throw new Error('No authenticator found for the requested allowCredentials');
 		}
-
-		// Get credentials
-		let credential_id = new Uint8Array(this.credential_id);
 
 		// Generate Authenticator Data
 		let rp_id_hash = new Uint8Array(await window.crypto.subtle.digest('SHA-256', new TextEncoder().encode(this.rp_id)));
@@ -860,62 +789,21 @@ window.AuthnDevice = (function (localURL) {
 		let sign_count = window.authnTools.intToUint8Array(currentSignCount,4,true);
 		let authData = this._concatUint8Arrays(rp_id_hash, flags, sign_count);
 
-		console.log("AUTH DATA:", {
-			rpIdHash: window.authnTools.uint8ArrayToBase64url(rp_id_hash),
-					flags: flags[0].toString(16),
-					signCount: this._getSignCount(),
-					authData: window.authnTools.uint8ArrayToBase64url(authData)
-		});
-
 		// Update credential management metadata
 		if (this.currentCredential) {
-
-			this.currentCredential.signCount = currentSignCount;
-			this.currentCredential.lastUsed = Date.now();
-
-			if (this.handleStorage) {
-				await this.handleStorage(this.storage);
-			}
+			const usedKeyid = this.currentCredential.keyid;
+			await this._updateStorage(list => {
+				const entry = list.find(item => item.keyid === usedKeyid);
+				if (entry) {
+					entry.signCount = currentSignCount;
+					entry.lastUsed = Date.now();
+				}
+			});
 		}
-
-		let expectedRpIdHash = await crypto.subtle.digest(
-			"SHA-256",
-			new TextEncoder().encode(rpid)
-		);
-
-		let actualRpIdHash = window.authnTools.uint8ArrayToBase64url(
-			authData.slice(0,32)
-		);
-
-		let expectedRpIdHash64 = window.authnTools.uint8ArrayToBase64url(
-			new Uint8Array(expectedRpIdHash)
-		);
-
-		console.log("RP ID HASH CHECK:", {
-			rpId: rpid,
-			credentialRpId: this.rp_id,
-			authDataRpIdHash: actualRpIdHash,
-			expectedRpIdHash: expectedRpIdHash64,
-			match: actualRpIdHash === expectedRpIdHash64
-		});
-
-		console.log("ASSERTION STATE:", {
-			requestedRpId: rpid,
-			credentialRpId: this.rp_id,
-			userHandleLength: this.user_handle?.length,
-			signCount: currentSignCount
-		});
-
-		console.log("ASSERTION USER HANDLE:",
-					this.user_handle
-					? window.authnTools.uint8ArrayToBase64url(new Uint8Array(this.user_handle))
-					: null
-		);
 
 		// Testing: Relay Party ID
 		if (this.testing.relayPartyID) {
 			origin = new URL('https://' + this.testing.relayPartyID).origin;
-			//options.publicKey.rpId = this.testing.relayPartyID;
 		}
 
 		let challenge = options.publicKey.challenge;
@@ -929,191 +817,21 @@ window.AuthnDevice = (function (localURL) {
 		}
 
 		// Generate Client Data
-		let client_data = {
+		let client_data = JSON.stringify({
 			'type': 'webauthn.get',
 			'challenge': window.authnTools.uint8ArrayToBase64url(challenge),
 			'origin': origin,
 			'crossOrigin': false
-		}
-		client_data = JSON.stringify(client_data);
+		});
 		client_data = new TextEncoder().encode(client_data);
-
-		console.log("CLIENT DATA:",
-					new TextDecoder().decode(client_data)
-		);
 
 		// Generate signature
 		let client_data_hash = new Uint8Array(await crypto.subtle.digest('SHA-256', client_data));
 		let signatureData = this._concatUint8Arrays(authData, client_data_hash);
-
-		console.log("SIGNATURE DATA LENGTH:", signatureData.length);
-
-		// ---------------------------------------------------------------------
-		// ASSERTION INPUTS
-		// ---------------------------------------------------------------------
-
-		console.log("ASSERTION STATE:", {
-			rpId: rpid,
-			credentialId: window.authnTools.uint8ArrayToBase64url(credential_id),
-					userHandleLength: this.user_handle.length,
-					signCount: new DataView(authData.buffer).getUint32(33),
-					flags: authData[32]
-		});
-
-		// ---------------------------------------------------------------------
-		// KEY MATERIAL
-		// ---------------------------------------------------------------------
-
-		let jwkPub = await crypto.subtle.exportKey("jwk", this.public_key);
-
-		console.log("PUBLIC KEY (JWK):", jwkPub);
-
-		console.log("COSE KEY:", {
-			x: window.authnTools.uint8ArrayToBase64url(this.cose_key.get(-2)),
-					y: window.authnTools.uint8ArrayToBase64url(this.cose_key.get(-3))
-		});
-
-		let cose_key = new Uint8Array(window.CBOR.encode(this.cose_key));
-
-		console.log("COSE KEY HEX:", Array.from(cose_key)
-		.map(b => b.toString(16).padStart(2, '0'))
-		.join(''));
-
-		console.log("KEY OBJECTS:", {
-			privateKeyType: this.private_key?.constructor?.name,
-				publicKeyType: this.public_key?.constructor?.name,
-					algorithm: this.private_key.algorithm,
-					extractable: this.private_key.extractable,
-					usages: this.private_key.usages
-		});
-
-		let restoredPublic = await Algorithms.CryptoKey2COSEKey(this.public_key);
-
-		console.log("RESTORED PUBLIC COSE:", {
-			x: window.authnTools.uint8ArrayToBase64url(restoredPublic.get(-2)),
-					y: window.authnTools.uint8ArrayToBase64url(restoredPublic.get(-3))
-		});
-
-		console.log("STORED COSE:", {
-			x: window.authnTools.uint8ArrayToBase64url(this.cose_key.get(-2)),
-					y: window.authnTools.uint8ArrayToBase64url(this.cose_key.get(-3))
-		});
-
-		// ---------------------------------------------------------------------
-		// SIGNING
-		// ---------------------------------------------------------------------
-
 		let signature = await Algorithms.Sign(this.private_key,signatureData,this.public_key);
-
-		console.log("SIGNATURE:", {
-			length: signature.byteLength,
-			hex: Array.from(signature)
-			.map(b => b.toString(16).padStart(2, '0'))
-			.join('')
-		});
-
-		// ---------------------------------------------------------------------
-		// ASSERTION SUMMARY
-		// ---------------------------------------------------------------------
-
-		console.log("ASSERTION CREATED:", {
-			credentialId: window.authnTools.uint8ArrayToBase64url(credential_id),
-					authDataLength: authData.byteLength,
-					clientDataLength: client_data.byteLength,
-					signatureLength: signature.byteLength
-		});
-
-		// ---------------------------------------------------------------------
-		// ASSERTION DATA
-		// ---------------------------------------------------------------------
-
-		console.log("AUTHDATA HEX:",
-					Array.from(authData)
-					.map(b => b.toString(16).padStart(2,'0'))
-					.join('')
-		);
-
-		console.log("CLIENT HASH HEX:",
-					Array.from(client_data_hash)
-					.map(b => b.toString(16).padStart(2,'0'))
-					.join('')
-		);
-
-		console.log("SIGNATURE DATA HEX:",
-					Array.from(signatureData)
-					.map(b => b.toString(16).padStart(2,'0'))
-					.join('')
-		);
-		//let signature = await crypto.subtle.sign({name: 'ECDSA', hash: 'SHA-256'}, this.private_key, signatureData);
-		// Convert signature
-		//signature = ans1.parseSignatureECDSA(signature);
 
 		// Clear master key if not needed
 		if (this.askmasterkey) this.clearMasterKey();
-
-
-		console.log("RETURNING CREDENTIAL");
-
-		console.log({
-			id: credential_id.byteLength,
-			rawId: credential_id.byteLength,
-			authData: authData.buffer.slice(authData.byteOffset,authData.byteOffset + authData.byteLength).byteLength,
-			signature: signature.buffer.slice(signature.byteOffset,signature.byteOffset + signature.byteLength).byteLength,
-			userHandle: this.user_handle ? this.user_handle.byteLength : null
-		});
-
-		console.log("AUTH DATA TYPE:", authData.constructor.name);
-
-		console.log(
-			"USER HANDLE TYPE:",
-			this.user_handle ? this.user_handle.constructor.name : "null"
-		);
-
-		if (this.user_handle) {
-			console.log(
-				"USER HANDLE HEX:",
-			   Array.from(this.user_handle)
-			   .map(b => b.toString(16).padStart(2,'0'))
-			   .join('')
-			);
-		}
-
-		console.log(
-			"RAWID HEX:",
-			Array.from(credential_id)
-			.map(b => b.toString(16).padStart(2,'0'))
-			.join('')
-		);
-
-		console.log("RESPONSE TYPES:", {
-			authData: authData.constructor.name,
-			signature: signature.constructor.name,
-			userHandle: this.user_handle ? this.user_handle.constructor.name : "null"
-		});
-
-		console.log("ASSERTION CREATED:", {
-			credentialId: this.credential_id ?
-			window.authnTools.uint8ArrayToBase64url(this.credential_id)
-			: null,
-			authDataLength: authData.length,
-			signatureLength: signature.length,
-			clientDataLength: client_data.length
-		});
-
-
-		console.log("FINAL ASSERTION CREDENTIAL CHECK", {
-			credential_id: this.credential_id ?
-			window.authnTools.uint8ArrayToBase64url(this.credential_id)
-			: null,
-			length: this.credential_id?.byteLength
-		});
-
-		console.log("FINAL credential_id DEBUG:", {
-			value: this.credential_id,
-			type: typeof this.credential_id,
-			constructor: this.credential_id?.constructor?.name,
-			hasBuffer: !!this.credential_id?.buffer
-		});
 
 		// Return Credentials
 		return new (VirtualPublicKeyCredential())({
@@ -1346,7 +1064,7 @@ window.AuthnDevice = (function (localURL) {
 			if (type.name == 'ECDSA') {
 				cose_key.set(1, 2);
 				cose_key.set(3, alg);
-				cose_key.set(-1, 1);
+				cose_key.set(-1, { 'P-256': 1, 'P-384': 2, 'P-521': 3 }[type.namedCurve]);
 				cose_key.set(-2, window.authnTools.base64urlToUint8Array(jwkPublicKey.x));
 				cose_key.set(-3, window.authnTools.base64urlToUint8Array(jwkPublicKey.y));
 			}
@@ -1394,97 +1112,16 @@ window.AuthnDevice = (function (localURL) {
 		Sign: async function (private_key, data, public_key) {
 			let type = private_key.algorithm;
 
-			console.log("SIGN INPUT:", {
-				type: Object.prototype.toString.call(data),
-						length: data?.byteLength,
-						isArrayBuffer: data instanceof ArrayBuffer,
-						isUint8Array: data instanceof Uint8Array,
-						hex: data ? Array.from(new Uint8Array(data))
-						.map(b => b.toString(16).padStart(2, '0'))
-						.join('')
-						: null
-			});
-
-			console.log("SIGNING KEY:", {
-				type: private_key?.type,
-				algorithm: private_key?.algorithm,
-				usages: private_key?.usages,
-				extractable: private_key?.extractable,
-				constructor: private_key?.constructor?.name
-			});
-
-			console.log("PUBLIC KEY:", {
-				type: public_key?.type,
-				algorithm: public_key?.algorithm,
-				usages: public_key?.usages,
-				constructor: public_key?.constructor?.name
-			});
-
 			if (type.name == 'ECDSA') {
-
-				let rawSignature = await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, private_key, data);
-
-				console.log("SIGNING CONTEXT:", {
-					algorithm: type.name,
-					curve: type.namedCurve || "unknown",
-					hashUsedForSign: "SHA-256",
-					privateKeyType: private_key?.constructor?.name,
-						publicKeyType: public_key?.constructor?.name
-				});
-
-				// This is the native WebCrypto ECDSA format:
-				// 64 bytes = r (32) + s (32)
-				let sigBytes = new Uint8Array(rawSignature);
-
-				console.log("RAW ECDSA SIGNATURE:", {
-					length: sigBytes.length,
-					format: "P1363 r||s",
-						hex: Array.from(sigBytes)
-						.map(b => b.toString(16).padStart(2,'0'))
-						.join('')
-				});
-
-				// Convert WebCrypto P1363 (r||s) signature to ASN.1 DER ECDSA signature
-				let derSignature;
-
-				try {
-					derSignature = ans1.parseSignatureECDSA(sigBytes);
-
-				}
-				catch(e) {
-					console.log("DER CONVERSION FAILED:", e);
-					throw e;
-				}
-
-				console.log("DER CONVERSION OK:", {
-					length: derSignature.length,
-					firstByte: derSignature[0].toString(16)
-				});
-
-
-				console.log("SIGNATURE FORMAT: Converted P1363 → DER");
-
-
-				console.log("FINAL SIGNATURE:", {
-					length: derSignature.byteLength,
-					hex: Array.from(derSignature)
-					.map(b => b.toString(16).padStart(2,'0'))
-					.join('')
-				});
-
-
-				console.log("SIGNATURE RETURN:", {
-					length: derSignature.length,
-					firstByte: derSignature[0].toString(16),
-							der: derSignature[0] === 0x30
-				});
-
-
-				return derSignature;
+				const hash = { 'P-256': 'SHA-256', 'P-384': 'SHA-384', 'P-521': 'SHA-512' }[type.namedCurve];
+				// WebCrypto returns r||s, WebAuthn expects ASN.1 DER
+				let rawSignature = await crypto.subtle.sign({ name: 'ECDSA', hash }, private_key, data);
+				return ans1.parseSignatureECDSA(new Uint8Array(rawSignature));
 			}
 			else if (type.name == 'RSA-PSS') {
-				// ToDo Check
-				let signature = await crypto.subtle.sign({ name: 'RSA-PSS', saltLength: 128 }, private_key, data);
+				// COSE requires a salt as long as the hash
+				const saltLength = Number(type.hash.name.replace('SHA-', '')) / 8;
+				let signature = await crypto.subtle.sign({ name: 'RSA-PSS', saltLength }, private_key, data);
 				return new Uint8Array(signature);
 			}
 			else if (type.name == 'RSASSA-PKCS1-v1_5') {
@@ -1722,7 +1359,6 @@ window.AuthnDevice = (function (localURL) {
 			// Anything else is unknown
 			//console.log('unknown value', obj);
 			//return new Uint8Array([]);
-			console.log(obj);
 			throw new Error('Unknown value. Failed to encode it.');
 		},
 
@@ -1766,7 +1402,8 @@ window.AuthnDevice = (function (localURL) {
 
 			// Construct DER
 			let payload = '02' + length(r) + r + '02' + length(s) + s;
-			let der = '30' + length(payload) + payload;
+			// Lengths from 128 on (P-521) need the long form
+			let der = '30' + (payload.length / 2 > 127 ? '81' : '') + length(payload) + payload;
 
 			// Convert to ArrayBuffer
 			let signatureDER = new Uint8Array(Array.from(der.match(/.{2}/g)).map((h) => { return parseInt(h, 16); }));
@@ -1877,7 +1514,6 @@ window.AuthnDevice = (function (localURL) {
 		}
 	};
 
-
 	// Virtual AuthenticatorAssertionResponse
 	// Based on: https://developer.mozilla.org/en-US/docs/Web/API/AuthenticatorAssertionResponse
 	var VirtualAuthenticatorAssertionResponse = function () {
@@ -1984,7 +1620,6 @@ window.AuthnDevice = (function (localURL) {
 
 	return AuthnDevice;
 })(window.location.href);
-
 
 window.VirtualAuthn = window.VirtualAuthn || ((credentials, AuthnDevice) => {
 	let VirtualAuthn = {

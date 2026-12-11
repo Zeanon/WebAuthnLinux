@@ -212,12 +212,18 @@ window.authnTools = {
 		//});
 	},
 	unserialize : function(jsonStr) {
+		// The input comes from web pages, so only these may be constructed
+		const typedArrays = [
+			'Int8Array', 'Uint8Array', 'Uint8ClampedArray', 'Int16Array', 'Uint16Array',
+			'Int32Array', 'Uint32Array', 'Float32Array', 'Float64Array'
+		];
 		return JSON.parse(jsonStr, function(key, value) {
 			try {
 				if (value.hasOwnProperty('flag') && value.flag === 'FLAG_TYPED_ARRAY') {
 					if (value.constructor === 'ArrayBuffer')
 						return new Uint8Array(value.data).buffer;
-					return new window[value.constructor](value.data);
+					if (typedArrays.includes(value.constructor))
+						return new window[value.constructor](value.data);
 				}
 			} catch(e) {}
 			return value;
