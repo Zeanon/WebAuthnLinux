@@ -16,6 +16,19 @@
 				"https://*/*"
 			],
 			"js": [
+				"webauthn-linux.js"
+			],
+			"run_at": "document_start",
+			"all_frames": true,
+			"world": "MAIN"
+		},
+		{
+			"matches": [
+				"http://*/*",
+				"https://*/*"
+			],
+			"js": [
+				"defaults.js",
 				"inject.js"
 			],
 			"run_at": "document_start",
@@ -38,7 +51,6 @@
 	"web_accessible_resources": [
 		{
 			"resources": [
-				"webauthn-linux.js",
 				"js/webauthn-authenticator.js",
 				"js/webauthn-tools.js",
 				"js/cbor.js",

@@ -10,20 +10,21 @@ console.log(`[Auth] Loaded WebAuthnLinux. Version: ${BUILD_VERSION}`);
 // Polyfill
 window.authnTools = window.authnTools || {};
 
-const initAuthenticator = async () => {
+// Windows opened at the same time must not each create their own salt and CA key
+const initAuthenticator = () => navigator.locks.request('extension_identity', setupAuthenticator);
+
+const setupAuthenticator = async () => {
     const authenticator = new window.AuthnDevice();
     // Override storage handler to use chrome.storage.local
     authenticator.handleStorage = async function (data = null) {
         if (data !== null) {
             // Save mode - return a promise or handle async
-            await chrome.storage.local.set({ 'system_credentials': data }
-            );
-            console.log('Credentials saved to local storage');
+            await chrome.storage.local.set({ 'system_credentials': data });
             return data;
         } else {
-            //const result = await chrome.storage.local.get('system_credentials');
-            //return result.system_credentials || [];
-            return this.storage;
+            // Always read fresh: other windows and the manager change it too
+            const result = await chrome.storage.local.get('system_credentials');
+            return result.system_credentials || [];
         }
     };
     const result = await chrome.storage.local.get(['system_credentials', 'option@debugLogging', 'extension_salt', 'extension_ca_key', 'option@autoStart']);
@@ -97,7 +98,8 @@ const getMasterKeyFromNativeHost = async () => {
                     return;
                 }
 
-                debugLog('[Auth] Native Response:', response);
+                // Never log the response itself: it contains the master key
+                debugLog('[Auth] Native Response status:', response?.status);
 
                 if (response && response.status === "success" && response.key) {
                     statusDiv.textContent = "Fingerprint Verified (Native).";
@@ -116,55 +118,111 @@ const getMasterKeyFromNativeHost = async () => {
 
 let deviceInstance = null;
 
+// Domains under which unrelated people register their own sites. Browsers refuse them
+// as RP ID using the Public Suffix List; this covers only the common ones
+const PUBLIC_SUFFIXES = new Set([
+    ...['co', 'com', 'net', 'org', 'ac', 'gov', 'edu'].flatMap(label =>
+        ['uk', 'au', 'nz', 'jp', 'in', 'za', 'br', 'cn', 'kr', 'il', 'tr', 'mx', 'ar', 'sg', 'hk', 'tw', 'at']
+            .map(country => `${label}.${country}`)),
+    'github.io', 'gitlab.io', 'pages.dev', 'workers.dev', 'netlify.app', 'vercel.app', 'web.app',
+    'firebaseapp.com', 'appspot.com', 'herokuapp.com', 'azurewebsites.net', 'cloudfront.net',
+    's3.amazonaws.com', 'blogspot.com', 'onrender.com', 'fly.dev', 'duckdns.org', 'ngrok.io', 'ngrok-free.app'
+]);
+
+// Parses the page's options and makes sure it only asks for credentials of its own
+// host or of a parent domain of it. request.url is set by the background script.
+const parseRequest = (request) => {
+    const isCreate = request.type === 'create' || request.authn === 'create';
+
+    let opts = request.options;
+    // Parse if string to ensure we check structure of object, not string properties
+    if (typeof opts === 'string') opts = JSON.parse(opts);
+    if (!opts.publicKey) opts = { publicKey: opts };
+
+    // Validate the deserialized object, which is exactly what the authenticator gets
+    const options = window.authnTools.unserialize(JSON.stringify(opts));
+
+    const { protocol, hostname, host } = new URL(request.url);
+    const isLoopback = ['localhost', '127.0.0.1', '[::1]'].includes(hostname) || hostname.endsWith('.localhost');
+    if (protocol !== 'https:' && !(protocol === 'http:' && isLoopback)) {
+        throw new Error('WebAuthn needs a secure (https) page');
+    }
+
+    const rp = isCreate ? options.publicKey.rp : options.publicKey;
+    const field = isCreate ? 'id' : 'rpId';
+    const rpId = rp[field] ?? hostname;
+    const isAllowed = typeof rpId === 'string'
+        && new URL('https://' + rpId).hostname === rpId
+        && (rpId === hostname
+            || (rpId.includes('.') && !PUBLIC_SUFFIXES.has(rpId) && hostname.endsWith('.' + rpId)));
+    if (!isAllowed) {
+        throw new Error(`${host} may not use credentials of ${rpId}`);
+    }
+    rp[field] = rpId;
+
+    return { isCreate, options, host };
+};
+
+// Entries saved by older versions only have the user handle, often a readable name
+const accountName = (entry) => {
+    if (entry.label || entry.userName) return entry.label || entry.userName;
+    const handle = entry.userHandle
+        ? new TextDecoder().decode(window.authnTools.base64urlToUint8Array(entry.userHandle))
+        : '';
+    return /^[\x20-\x7E]+$/.test(handle) ? handle : `Account ${entry.keyid.slice(0, 8)}`;
+};
+
+// Shows one button per account and resolves with the chosen entry
+const chooseCredential = (entries) => new Promise(resolve => {
+    const list = document.getElementById('accounts');
+    document.getElementById('status').textContent = "Choose an account";
+    for (const entry of entries) {
+        const button = document.createElement('button');
+        const created = entry.created ? ` (created ${new Date(entry.created).toLocaleString()})` : '';
+        button.textContent = accountName(entry) + created;
+        button.addEventListener('click', () => {
+            list.replaceChildren();
+            resolve(entry);
+        });
+        list.appendChild(button);
+    }
+});
+
 const handleMessage = async (request, sender, sendResponse) => {
+
+    let parsed;
+    try {
+        parsed = parseRequest(request);
+    } catch (e) {
+        console.error('[Auth] Rejected request:', e);
+        const status = document.getElementById('status');
+        status.textContent = `Error: ${e.message}`;
+        status.classList.add('error');
+        chrome.runtime.sendMessage({ requestKey, id: request.id, status: 'error', errorName: 'SecurityError', error: e.message });
+        return;
+    }
+    document.getElementById('origin').textContent = parsed.host;
+
+    // Let the browser handle it instead, e.g. with a security key or phone
+    const useBrowser = () => chrome.runtime.sendMessage(
+        { requestKey, id: request.id, status: 'completed', fallback: true },
+        () => window.close()
+    );
+    const fallbackBtn = document.getElementById('fallback-btn');
+    fallbackBtn.style.display = "inline-block";
+    fallbackBtn.addEventListener('click', useBrowser);
 
     const processRequest = async () => {
         // ... (unchanged logic for WebAuthn processing) ...
         try {
             let result;
-            if (request.type === 'create' || request.authn === 'create') {
-                debugLog('[Auth] Create Options (Raw):', request.options);
+            if (parsed.isCreate) {
+                debugLog('[Auth] Create Options:', parsed.options);
+                result = await deviceInstance.create(parsed.options, request.url);
 
-                let opts = request.options;
-                // Parse if string to ensure we check structure of object, not string properties
-                if (typeof opts === 'string') {
-                    try { opts = JSON.parse(opts); } catch (e) { console.error("JSON parse error:", e); }
-                }
-
-                if (!opts.publicKey) opts = { publicKey: opts };
-
-                const deserializedOptions = window.authnTools.unserialize(JSON.stringify(opts));
-                debugLog('[Auth] Create Options (Deserialized):', deserializedOptions);
-                result = await deviceInstance.create(deserializedOptions, request.url);
-
-                // If create triggered a storage save, it might have returned a promise (if logic inside create awaits handleStorage)
-                // But deviceInstance.create inside webauthn-authenticator.js awaits handleStorage ONLY if it was async.
-                // However, our handleStorage now returns a Promise.
-                // webauthn-authenticator.js:341: if (this.handleStorage) this.handleStorage(this.storage);
-                // It does NOT await it. It just calls it.
-                // So we need to manually ensure we save "authenticator.storage" if it changed?
-                // UNLESS we explicit save here.
-
-                if (deviceInstance.storage) {
-                    debugLog('[Auth] Manually ensuring storage save...');
-                    await new Promise(r => chrome.storage.local.set({ 'system_credentials': deviceInstance.storage }, r));
-                    debugLog('[Auth] Manual save complete.');
-                }
-
-            } else if (request.type === 'get' || request.authn === 'get') {
-                debugLog('[Auth] Get Options (Raw):', request.options);
-
-                let opts = request.options;
-                if (typeof opts === 'string') {
-                    try { opts = JSON.parse(opts); } catch (e) { console.error("JSON parse error:", e); }
-                }
-
-                if (!opts.publicKey) opts = { publicKey: opts };
-
-                const deserializedOptions = window.authnTools.unserialize(JSON.stringify(opts));
-                debugLog('[Auth] Get Options (Deserialized):', deserializedOptions);
-                debugLog('[Auth] Current Storage:', deviceInstance.storage);
-                result = await deviceInstance.get(deserializedOptions, request.url);
+            } else {
+                debugLog('[Auth] Get Options:', parsed.options);
+                result = await deviceInstance.get(parsed.options, request.url);
             }
 
             if (result) {
@@ -180,22 +238,31 @@ const handleMessage = async (request, sender, sendResponse) => {
                 if (result.response.authenticatorData) responsePayload.response.authenticatorData = JSON.parse(window.authnTools.serialize(result.response.authenticatorData));
                 if (result.response.signature) responsePayload.response.signature = JSON.parse(window.authnTools.serialize(result.response.signature));
                 if (result.response.userHandle) responsePayload.response.userHandle = JSON.parse(window.authnTools.serialize(result.response.userHandle));
+                if (result.response.publicKey) responsePayload.response.publicKey = JSON.parse(window.authnTools.serialize(result.response.publicKey));
+                if (result.response.publicKeyAlgorithm) responsePayload.response.publicKeyAlgorithm = result.response.publicKeyAlgorithm;
 
-                chrome.runtime.sendMessage({ id: request.id, status: 'completed', credential: JSON.stringify(responsePayload) });
+                chrome.runtime.sendMessage({ requestKey, id: request.id, status: 'completed', credential: JSON.stringify(responsePayload) });
                 document.getElementById('status').textContent = "Operation Completed.";
                 setTimeout(() => { if (window) window.close(); }, 1500);
             }
         } catch (e) {
             console.error(e);
+            if (!parsed.isCreate && e.message === 'No authenticator found for the requested allowCredentials') {
+                useBrowser();
+                return;
+            }
             statusDiv.textContent = `Error: ${e.message}`;
             statusDiv.classList.add('error');
-            chrome.runtime.sendMessage({ id: request.id, status: 'error', error: e.message });
+            // Do not answer yet: the user may still choose a security key. The site
+            // gets this error when the window is closed
+            chrome.runtime.sendMessage({ requestKey, status: 'failed', error: e.message, errorName: e instanceof DOMException ? e.name : undefined });
         }
     };
 
     if (!deviceInstance) {
         deviceInstance = await initAuthenticator();
     }
+    deviceInstance.chooseCredential = chooseCredential;
 
     const authenticate = async (console_message) => {
         console.log(console_message);
@@ -215,8 +282,15 @@ const handleMessage = async (request, sender, sendResponse) => {
 
         } catch (e) {
             console.error('[Auth] Unlock process failed:', e);
-            //statusDiv.textContent = "Error: " + e.message;
-            statusDiv.textContent = "Could not unlock - Please try again";
+            // Setup problems cannot be fixed by retrying, so show their cause
+            const setupErrors = [
+                [/Native Host Communication Failed|fprintd-verify not found/, e.message],
+                [/NoEnrolledPrints|No fingers enrolled/, "No fingerprint enrolled - run fprintd-enroll"],
+                [/NoSuchDevice|No devices available/, "No fingerprint reader found"],
+                [/Failed to get Fprintd manager/, "The fprintd service is not available"]
+            ];
+            const setupError = setupErrors.find(([pattern]) => pattern.test(e.message));
+            statusDiv.textContent = setupError ? setupError[1] : "Could not unlock - Please try again";
             newBtn.innerText = "Unlock with Fingerprint"
             newBtn.style.pointerEvents = ""
             newBtn.disabled = false;
@@ -247,10 +321,13 @@ const handleMessage = async (request, sender, sendResponse) => {
     });
 };
 
-chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-    handleMessage(message);
-    sendResponse({ started: true });
-    return true;
-});
+// The background script holds the request this window was opened for
+const requestKey = new URLSearchParams(window.location.search).get('request');
 
-chrome.runtime.sendMessage({ type: 'authenticator_ready' });
+chrome.runtime.sendMessage({ type: 'authenticator_ready', requestKey }, (request) => {
+    if (request) {
+        handleMessage(request);
+    } else {
+        document.getElementById('status').textContent = "This request has expired - please try again on the website";
+    }
+});

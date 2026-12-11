@@ -12,31 +12,13 @@ window.WebAuthnLinux = window.WebAuthnLinux || ((cWindow, credentials, PKCredent
 		// Initialize
 		init: function () {
 			// Production defaults
-			this._patchPubCred = false;
 			this._debugLogging = false;
-			this._platformAuthenticatorAvailable = true; // Enabled by default on Linux
-
-			// Instances ID increment
-			this.idIncrement = 0;
-
-			// Check script data (if needed for specific overrides)
-			let script = document.currentScript;
-			if (script) {
-				if (
-					(script.dataset.instanceOfPubKey && script.dataset.instanceOfPubKey.toLowerCase() == 'true') ||
-					(script.getAttribute('instance-of-pub-key') && script.getAttribute('instance-of-pub-key').toLowerCase() == 'true')
-				) this._patchPubCred = true;
-				if (
-					(script.dataset.debugLogging && script.dataset.debugLogging.toLowerCase() == 'true') ||
-					(script.getAttribute('debug-logging') && script.getAttribute('debug-logging').toLowerCase() == 'true')
-				) this._debugLogging = true;
-			}
 
 			// Store WebAuthn references
 			this.WebAuthn = {
 				'scope': credentials,
 				'create': credentials.create,
-				'get': credentials.get
+				'get': credentials.get,
 			};
 			this.PKCredential = {
 				'scope': PKCredential,
@@ -51,6 +33,21 @@ window.WebAuthnLinux = window.WebAuthnLinux || ((cWindow, credentials, PKCredent
 			PKCredential.isUserVerifyingPlatformAuthenticatorAvailable = function () {
 				return self.isUserVerifyingPlatformAuthenticatorAvailable.apply(self, arguments);
 			}
+		},
+
+		// Ask the content script what the user has set. Only done once WebAuthn is
+		// used, so that other pages see no messages of the extension
+		isEnabled: function () {
+			this.enabled ??= new Promise(resolve => {
+				cWindow.addEventListener('message', (event) => {
+					if (event.source !== cWindow || event.data?.source !== 'webauthn-linux-config') return;
+					this._debugLogging = event.data.debugLogging;
+					resolve(event.data.enabled);
+				});
+				cWindow.setTimeout(() => resolve(false), 5000);
+				cWindow.postMessage({ source: 'webauthn-linux-config-request' }, cWindow.location.origin);
+			});
+			return this.enabled;
 		},
 
 		handleResponse: function (data) {
@@ -78,40 +75,19 @@ window.WebAuthnLinux = window.WebAuthnLinux || ((cWindow, credentials, PKCredent
 
 				if (this._debugLogging) console.log("WebAuthnLinux: Response received", data);
 
-				// Catch cases where the extension frontend can't find a key natively
-				if (data.status === 'error' && data.error === "No authenticator found for the requested allowCredentials") {
-					console.log("🔍 Checking persistent storage fallback database tables...");
-
-					// Intercept and look for the keys we saved manually earlier
-					if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
-						chrome.storage.local.get(null, (items) => {
-							// Look for any key matching our credential profile mapping paths
-							let foundKey = null;
-							for (let k in items) {
-								if (k.startsWith("cred_")) {
-									foundKey = items[k];
-									break;
-								}
-							}
-
-							if (foundKey) {
-								console.log("🎯 Match found in persistent fallback database! Injecting...");
-								data.status = 'completed';
-								data.credential = foundKey;
-								this.processValidCredential(foundKey, instance);
-							} else {
-								instance.reject(new Error(data.error || 'Identity verification failed'));
-							}
-						});
-						return;
-					}
+				// The user wants a security key or phone, or we have no credential for this site
+				if (data.fallback) {
+					this.useBrowser(instance);
+					return;
 				}
 
 				let obj = data.credential ? this.unserialize(data.credential) : null;
 				if (obj) {
-					this.processValidCredential(obj, instance, data.credential);
+					this.processValidCredential(obj, instance);
 				} else if (data.status === 'error') {
-					instance.reject(new Error(data.error || 'Identity verification failed'));
+					instance.reject(data.errorName ?
+						new DOMException(data.error, data.errorName) :
+						new Error(data.error || 'Identity verification failed'));
 				} else {
 					instance.reject(new Error('Process cancelled or empty response.'));
 				}
@@ -119,8 +95,20 @@ window.WebAuthnLinux = window.WebAuthnLinux || ((cWindow, credentials, PKCredent
 			}
 		},
 
+		// Hand the unchanged request to the browser's own WebAuthn implementation
+		useBrowser: function (instance) {
+			// The browser needs the page to have focus again after our window closed
+			const focused = document.hasFocus() ? Promise.resolve() : new Promise(done => {
+				cWindow.addEventListener('focus', done, { once: true });
+				cWindow.setTimeout(done, 1000);
+			});
+			focused
+				.then(() => this.WebAuthn[instance.authn].call(this.WebAuthn.scope, instance.options))
+				.then(instance.resolve, instance.reject);
+		},
+
 		// Helper to construct the native memory prototype structures cleanly
-		processValidCredential: function(obj, instance, rawJsonStr) {
+		processValidCredential: function(obj, instance) {
 			if (typeof obj === 'string') obj = this.unserialize(obj);
 
 			const toBuffer = (target) => {
@@ -140,6 +128,12 @@ window.WebAuthnLinux = window.WebAuthnLinux || ((cWindow, credentials, PKCredent
 			const isAssertion = (trueSignature !== undefined || obj.response?.signature !== undefined);
 			const nativeMockCred = Object.create(PublicKeyCredential.prototype);
 			const nativeMockResp = Object.create(isAssertion ? AuthenticatorAssertionResponse.prototype : AuthenticatorAttestationResponse.prototype);
+			const extensionResults = obj.getClientExtensionResults || {};
+			const publicKey = toBuffer(obj.response?.publicKey) || null;
+			const algorithm = obj.response?.publicKeyAlgorithm;
+
+			const base64url = (buffer) => btoa(String.fromCharCode(...new Uint8Array(buffer)))
+				.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 
 			let responseProperties = {
 				clientDataJSON: { value: trueClientData, enumerable: true }
@@ -152,12 +146,36 @@ window.WebAuthnLinux = window.WebAuthnLinux || ((cWindow, credentials, PKCredent
 			} else {
 				responseProperties.attestationObject = { value: trueAttestation, enumerable: true };
 				responseProperties.getTransports = { value: () => ['internal'], enumerable: true };
-				responseProperties.getAuthenticatorData = { value: () => trueAuthData || new ArrayBuffer(0), enumerable: true };
-				responseProperties.getPublicKey = { value: () => new ArrayBuffer(0), enumerable: true };
-				responseProperties.getPublicKeyAlgorithm = { value: () => -7, enumerable: true };
+				responseProperties.getAuthenticatorData = { value: () => trueAuthData, enumerable: true };
+				responseProperties.getPublicKey = { value: () => publicKey, enumerable: true };
+				responseProperties.getPublicKeyAlgorithm = { value: () => algorithm, enumerable: true };
 			}
 
 			Object.defineProperties(nativeMockResp, responseProperties);
+
+			// The native toJSON() inherited from the prototype rejects objects it did not create
+			const toJSON = () => {
+				const response = { clientDataJSON: base64url(trueClientData) };
+				if (isAssertion) {
+					response.authenticatorData = base64url(trueAuthData);
+					response.signature = base64url(trueSignature);
+					if (trueUserHandle) response.userHandle = base64url(trueUserHandle);
+				} else {
+					response.attestationObject = base64url(trueAttestation);
+					response.authenticatorData = base64url(trueAuthData);
+					response.transports = ['internal'];
+					response.publicKeyAlgorithm = algorithm;
+					if (publicKey) response.publicKey = base64url(publicKey);
+				}
+				return {
+					id: obj.id,
+					rawId: base64url(trueRawId),
+					type: 'public-key',
+					authenticatorAttachment: 'platform',
+					clientExtensionResults: extensionResults,
+					response
+				};
+			};
 
 			Object.defineProperties(nativeMockCred, {
 				id: { value: obj.id, enumerable: true },
@@ -165,18 +183,10 @@ window.WebAuthnLinux = window.WebAuthnLinux || ((cWindow, credentials, PKCredent
 				response: { value: nativeMockResp, enumerable: true },
 				type: { value: 'public-key', enumerable: true },
 				authenticatorAttachment: { value: 'platform', enumerable: true },
-				getClientExtensionResults: { value: () => ({}), enumerable: true }
+				getClientExtensionResults: { value: () => extensionResults, enumerable: true },
+				toJSON: { value: toJSON }
 			});
 
-			// If this is a brand new registration save pass, commit it permanently right now
-			if (!isAssertion && rawJsonStr && typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
-				let storageKey = "cred_" + obj.id;
-				let storageObj = {};
-				storageObj[storageKey] = rawJsonStr;
-				chrome.storage.local.set(storageObj);
-			}
-
-			console.log("🛠️ Injected custom spec-compliant prototype vectors.");
 			instance.resolve(nativeMockCred);
 		},
 
@@ -218,53 +228,68 @@ window.WebAuthnLinux = window.WebAuthnLinux || ((cWindow, credentials, PKCredent
 				}
 			};
 			window.addEventListener('message', responseHandler);
+
+			const cancel = (reason) => {
+				if (instance.status === 'completed') return;
+				instance.status = 'completed';
+				window.removeEventListener('message', responseHandler);
+				window.postMessage({ source: 'webauthn-linux-injected', action: 'abort_authenticator', id: instance.id }, window.location.origin);
+				instance.reject(reason);
+			};
+
+			const signal = instance.options.signal;
+			if (signal) signal.addEventListener('abort', () => cancel(signal.reason), { once: true });
+
+			const timeout = instance.options.publicKey.timeout;
+			if (timeout > 0) {
+				// Leave at least enough time for a fingerprint
+				cWindow.setTimeout(() => cancel(new DOMException('The request timed out', 'NotAllowedError')), Math.max(timeout, 15000));
+			}
 		},
 
 		instances: [],
 
 		// Substitute WebAuthn functions
-		create: function () {
-			// In production, we always process create/get if possible
-			if (arguments.length < 1 || !arguments[0].hasOwnProperty('publicKey')) {
+		create: function (options) {
+			if (!options?.publicKey
+				// The site asks for a security key or phone, which only the browser can reach
+				|| options.publicKey.authenticatorSelection?.authenticatorAttachment === 'cross-platform') {
 				return this.WebAuthn.create.apply(this.WebAuthn.scope, arguments);
 			}
-
-			return new Promise((resolve, reject) => {
-				let instance = {
-					status: 'unassigned',
-					type: 'biometric',
-					authn: 'create',
-					url: cWindow.location.href,
-					id: ++this.idIncrement,
-					resolve: resolve,
-					reject: reject,
-					options: arguments[0],
-					credential: null
-				};
-				this.instances.push(instance);
-				this.connect(instance);
-			});
+			return this.takeOver('create', options);
 		},
-		get: function () {
-			if (arguments.length < 1 || !arguments[0].hasOwnProperty('publicKey')) {
+		get: function (options) {
+			// Passkey autofill belongs to the browser, which also handles aborting it
+			if (!options?.publicKey || options.mediation === 'conditional' || this.onlySecurityKeys(options.publicKey)) {
 				return this.WebAuthn.get.apply(this.WebAuthn.scope, arguments);
 			}
+			return this.takeOver('get', options);
+		},
 
-			// Condition UI handling
-			if (arguments[0].mediation === 'conditional') {
-				return new Promise(() => { });
+		// The site only knows security keys for this account, which we are not
+		onlySecurityKeys: function (publicKey) {
+			const allowed = publicKey.allowCredentials;
+			return Boolean(allowed?.length) && Array.from(allowed).every(credential =>
+				credential.transports?.length && credential.transports.every(t => ['usb', 'nfc', 'ble'].includes(t)));
+		},
+
+		takeOver: async function (authn, options) {
+			if (!await this.isEnabled()) {
+				return this.WebAuthn[authn].call(this.WebAuthn.scope, options);
 			}
+			if (options.signal?.aborted) throw options.signal.reason;
 
 			return new Promise((resolve, reject) => {
 				let instance = {
 					status: 'unassigned',
 					type: 'biometric',
-					authn: 'get',
+					authn,
 					url: cWindow.location.href,
-					id: ++this.idIncrement,
+					// Unique across reloads, so a late reply cannot hit a new request
+					id: cWindow.crypto.randomUUID(),
 					resolve: resolve,
 					reject: reject,
-					options: arguments[0],
+					options,
 					credential: null
 				};
 				this.instances.push(instance);
@@ -272,8 +297,9 @@ window.WebAuthnLinux = window.WebAuthnLinux || ((cWindow, credentials, PKCredent
 			});
 		},
 
-		isUserVerifyingPlatformAuthenticatorAvailable: function () {
-			return new Promise((resolve) => { resolve(true); });
+		isUserVerifyingPlatformAuthenticatorAvailable: async function () {
+			if (await this.isEnabled()) return true;
+			return this.PKCredential.isUserVerifyingPlatformAuthenticatorAvailable.call(this.PKCredential.scope);
 		},
 
 		serialize: function (obj) {
@@ -393,10 +419,18 @@ window.WebAuthnLinux = window.WebAuthnLinux || ((cWindow, credentials, PKCredent
 		});
 	};
 
-	if (!credentials || !PKCredential) {
-		console.warn('WebAuthnLinux: WebAuthn is not availiable in this context.');
+	// In a frame embedded by another origin the browser has to enforce its rules itself
+	let foreignFrame = false;
+	for (let w = cWindow; w !== w.parent && !foreignFrame; w = w.parent) {
+		try {
+			foreignFrame = w.parent.location.origin !== cWindow.location.origin;
+		} catch (e) {
+			foreignFrame = true;
+		}
 	}
-	else {
+
+	// Pages without WebAuthn (e.g. plain http) are left alone
+	if (credentials && PKCredential && !foreignFrame) {
 		WebAuthnLinux.init();
 	}
 	return WebAuthnLinux;
