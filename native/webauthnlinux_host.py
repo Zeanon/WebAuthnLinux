@@ -9,10 +9,13 @@ import hashlib
 import base64
 import select
 import signal
+import stat
 import tempfile
 import time
 
 # Configuration
+# The master key is protected by the user's file permissions. The fingerprint
+# check gates when it is returned, not how it is stored.
 CONFIG_DIR = os.path.expanduser("~/.config/webauthnlinux")
 KEY_FILE = os.path.join(CONFIG_DIR, "master.key")
 FPRINTD_VERIFY = "/usr/bin/fprintd-verify"
@@ -42,14 +45,28 @@ def write_key(fd, key):
         f.flush()
         os.fsync(f.fileno())
 
+def ensure_private_mode(path, mode):
+    """Set permissions, tolerating filesystems that do not support chmod."""
+    try:
+        os.chmod(path, mode)
+    except OSError:
+        # If chmod is unsupported, the existing mode must already be private
+        if stat.S_IMODE(os.stat(path).st_mode) & 0o077:
+            raise
+
 def ensure_master_key():
     """Ensure the master key exists securely."""
     os.makedirs(CONFIG_DIR, mode=0o700, exist_ok=True)
+    # Fix permissions of directories left behind by older versions
+    ensure_private_mode(CONFIG_DIR, 0o700)
 
     # An empty file is left over from an interrupted first start. Nothing was
     # encrypted with it, so it can be replaced
     if os.path.exists(KEY_FILE) and os.path.getsize(KEY_FILE) == 0:
         os.remove(KEY_FILE)
+
+    if os.path.exists(KEY_FILE):
+        ensure_private_mode(KEY_FILE, 0o600)
 
     if not os.path.exists(KEY_FILE):
         # mkstemp creates the file readable by us only. Linking makes the complete
@@ -71,7 +88,12 @@ def ensure_master_key():
             os.unlink(temp_file)
 
     with open(KEY_FILE, "rb") as f:
-        return f.read().hex()
+        key = f.read()
+
+    if len(key) != 32:
+        raise ValueError("Master key file is corrupted")
+
+    return key.hex()
 
 def browser_gone():
     """True once the browser has closed our stdin, e.g. because the window was closed."""
@@ -81,8 +103,9 @@ def browser_gone():
         if event & (select.POLLHUP | select.POLLERR):
             return True
         if event & select.POLLIN:
-            # Nothing else is sent while we wait, so readable means end of file
-            return not os.read(sys.stdin.fileno(), 1)
+            # Nothing else is sent while we wait, so readable means end of file.
+            # Peek without consuming in case a message did arrive.
+            return not sys.stdin.buffer.peek(1)
     return False
 
 def run_verify():
