@@ -62,22 +62,22 @@
 	<div class="options-container">
 		<div class="option">
 			<div class="option-info">
-				<span class="option-title">Biometric Bridge</span>
-				<span class="option-desc">Use system fingerprint login for WebAuthn requests.</span>
+				<span class="option-title" id="bridge-title">Biometric Bridge</span>
+				<span class="option-desc" id="bridge-desc">Use system fingerprint login for WebAuthn requests.</span>
 			</div>
 			<label class="switch">
-				<input type="checkbox" id="option@development">
+				<input type="checkbox" id="option@development" aria-labelledby="bridge-title" aria-describedby="bridge-desc">
 				<span class="slider"></span>
 			</label>
 		</div>
 
 		<div class="option">
 			<div class="option-info">
-				<span class="option-title">Auto Start</span>
-				<span class="option-desc">Automatically start the fingerprint scan without clicking the button in the Popup.</span>
+				<span class="option-title" id="autostart-title">Auto Start</span>
+				<span class="option-desc" id="autostart-desc">Automatically start the fingerprint scan without clicking the button in the Popup.</span>
 			</div>
 			<label class="switch">
-				<input type="checkbox" id="option@autoStart">
+				<input type="checkbox" id="option@autoStart" aria-labelledby="autostart-title" aria-describedby="autostart-desc">
 				<span class="slider"></span>
 			</label>
 		</div>
@@ -85,9 +85,9 @@
 		<div class="option">
 			<div class="option-info">
 				<label class="option-title" for="option@closeDelay">Close Delay</label>
-				<span class="option-desc">How long the window stays open after signing in.</span>
+				<span class="option-desc" id="delay-desc">How long the window stays open after signing in.</span>
 			</div>
-			<select id="option@closeDelay">
+			<select id="option@closeDelay" aria-describedby="delay-desc">
 				<option value="0">Immediately</option>
 				<option value="300">0.3 seconds</option>
 				<option value="1000">1 second</option>
@@ -98,11 +98,11 @@
 
 		<div class="option">
 			<div class="option-info">
-				<span class="option-title">Debug Logs</span>
-				<span class="option-desc">Show bridge activity in the console.</span>
+				<span class="option-title" id="debug-title">Debug Logs</span>
+				<span class="option-desc" id="debug-desc">Show bridge activity in the console.</span>
 			</div>
 			<label class="switch">
-				<input type="checkbox" id="option@debugLogging">
+				<input type="checkbox" id="option@debugLogging" aria-labelledby="debug-title" aria-describedby="debug-desc">
 				<span class="slider"></span>
 			</label>
 		</div>
