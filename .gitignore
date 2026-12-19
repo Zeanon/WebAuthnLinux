@@ -17,6 +17,10 @@ TEST*.xml
 
 webauthnlinux_host.json
 
+# Python
+__pycache__/
+*.pyc
+
 # OS Junk
 .DS_Store
 Thumbs.db

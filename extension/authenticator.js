@@ -119,16 +119,19 @@ const getMasterKeyFromNativeHost = async () => {
 
 let deviceInstance = null;
 
-// Domains under which unrelated people register their own sites. Browsers refuse them
-// as RP ID using the Public Suffix List; this covers only the common ones
-const PUBLIC_SUFFIXES = new Set([
-    ...['co', 'com', 'net', 'org', 'ac', 'gov', 'edu'].flatMap(label =>
-        ['uk', 'au', 'nz', 'jp', 'in', 'za', 'br', 'cn', 'kr', 'il', 'tr', 'mx', 'ar', 'sg', 'hk', 'tw', 'at']
-            .map(country => `${label}.${country}`)),
-    'github.io', 'gitlab.io', 'pages.dev', 'workers.dev', 'netlify.app', 'vercel.app', 'web.app',
-    'firebaseapp.com', 'appspot.com', 'herokuapp.com', 'azurewebsites.net', 'cloudfront.net',
-    's3.amazonaws.com', 'blogspot.com', 'onrender.com', 'fly.dev', 'duckdns.org', 'ngrok.io', 'ngrok-free.app'
-]);
+// Browsers refuse public suffixes as RP ID. The complete Public Suffix List is
+// bundled in js/public-suffixes.js; a wildcard rule matches exactly one label.
+const withoutTrailingDot = (host) => host.replace(/\.$/, '');
+
+const isPublicSuffix = (name) => {
+    // A trailing dot stays part of the RP ID, as in browsers, but not of the lookup
+    const host = withoutTrailingDot(name);
+    if (PUBLIC_SUFFIX_EXCEPTIONS.has(host)) return false;
+    if (PUBLIC_SUFFIX_RULES.has(host)) return true;
+
+    const firstDot = host.indexOf('.');
+    return firstDot > 0 && PUBLIC_SUFFIX_RULES.has('*' + host.slice(firstDot));
+};
 
 // Parses the page's options and makes sure it only asks for credentials of its own
 // host or of a parent domain of it. request.url is set by the background script.
@@ -144,7 +147,8 @@ const parseRequest = (request) => {
     const options = window.authnTools.unserialize(JSON.stringify(opts));
 
     const { protocol, hostname, host } = new URL(request.url);
-    const isLoopback = ['localhost', '127.0.0.1', '[::1]'].includes(hostname) || hostname.endsWith('.localhost');
+    const isLoopback = ['localhost', '127.0.0.1', '[::1]'].includes(withoutTrailingDot(hostname))
+        || withoutTrailingDot(hostname).endsWith('.localhost');
     if (protocol !== 'https:' && !(protocol === 'http:' && isLoopback)) {
         throw new Error('WebAuthn needs a secure (https) page');
     }
@@ -155,7 +159,7 @@ const parseRequest = (request) => {
     const isAllowed = typeof rpId === 'string'
         && new URL('https://' + rpId).hostname === rpId
         && (rpId === hostname
-            || (rpId.includes('.') && !PUBLIC_SUFFIXES.has(rpId) && hostname.endsWith('.' + rpId)));
+            || (withoutTrailingDot(rpId).includes('.') && !isPublicSuffix(rpId) && hostname.endsWith('.' + rpId)));
     if (!isAllowed) {
         throw new Error(`${host} may not use credentials of ${rpId}`);
     }
