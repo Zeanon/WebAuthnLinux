@@ -208,7 +208,10 @@ const handleMessage = async (request, sender, sendResponse) => {
         chrome.runtime.sendMessage({ requestKey, id: request.id, status: 'error', errorName: 'SecurityError', error: e.message });
         return;
     }
-    document.getElementById('origin').textContent = parsed.host;
+    const originLine = document.getElementById('origin');
+    originLine.textContent = parsed.host;
+    // Long names get a smaller font. They are never shortened: the end tells who it is
+    originLine.classList.toggle('long', parsed.host.length > 24);
 
     // Let the browser handle it instead, e.g. with a security key or phone
     const useBrowser = () => chrome.runtime.sendMessage(
