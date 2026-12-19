@@ -17,6 +17,24 @@ const loadRequest = async (requestKey) =>
 const removeRequest = (requestKey) =>
     chrome.storage.session.remove(storageKey(requestKey));
 
+// Only the authenticator window opened for a request may read or answer it
+const isAuthenticatorSender = (sender, requestKey) => {
+    if (!requestKey || sender.id !== chrome.runtime.id) return false;
+    try {
+        // A content script has our id too, so the address has to be the window's
+        return sender.url.startsWith(chrome.runtime.getURL("authenticator.html"))
+            && new URL(sender.url).searchParams.get("request") === requestKey;
+    } catch {
+        return false;
+    }
+};
+
+// A reply must come from the window that was opened for the request
+const isRequestWindow = (pending, sender) =>
+    pending.windowId === undefined
+    || sender.tab?.windowId === undefined
+    || pending.windowId === sender.tab.windowId;
+
 const replyToPage = (pending, message) => {
     chrome.tabs.sendMessage(
         pending.tabId,
@@ -98,9 +116,11 @@ const openWindow = async (data, sender) => {
 };
 
 // The window shows an error but stays open: remember it for when it closes
-const noteFailure = async ({ requestKey, error, errorName }) => {
+const noteFailure = async ({ requestKey, error, errorName }, sender) => {
     const pending = await loadRequest(requestKey);
-    if (pending) await saveRequest(requestKey, { ...pending, failure: { error, errorName } });
+    if (pending && isRequestWindow(pending, sender)) {
+        await saveRequest(requestKey, { ...pending, failure: { error, errorName } });
+    }
 };
 
 // The page gave up on its request, or went away (no id). Only its own tab and frame can abort it
@@ -110,22 +130,29 @@ const abortRequest = async (id, sender) => {
         if (!key.startsWith("request:") || (id !== undefined && pending.data.id !== id)
             || pending.tabId !== sender.tab.id || pending.frameId !== sender.frameId) continue;
         await chrome.storage.session.remove(key);
-        if (pending.windowId !== undefined) chrome.windows.remove(pending.windowId);
+        // The window may be closing already
+        if (pending.windowId !== undefined) chrome.windows.remove(pending.windowId).catch(() => {});
     }
 };
 
 const sendRequestToWindow = async (requestKey, sender, sendResponse) => {
     const pending = await loadRequest(requestKey);
-    if (pending && sender.tab) {
+    // Only until openWindow has stored it: a later asker must not take the request over
+    if (pending && !isRequestWindow(pending, sender)) return sendResponse();
+    if (pending && pending.windowId === undefined && sender.tab) {
         await saveRequest(requestKey, { ...pending, windowId: sender.tab.windowId });
     }
     sendResponse(pending?.data);
 };
 
-const finishRequest = async ({ requestKey, ...reply }) => {
+const finishRequest = async ({ requestKey, ...reply }, sender) => {
     const pending = await loadRequest(requestKey);
     if (!pending) {
         console.warn("WebAuthnLinux: No pending request for this response");
+        return;
+    }
+    if (!isRequestWindow(pending, sender)) {
+        console.warn("WebAuthnLinux: Response from the wrong window");
         return;
     }
     await removeRequest(requestKey);
@@ -137,19 +164,21 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
     // An authenticator window is open and asks for its request
     if (message.type === 'authenticator_ready') {
+        if (!isAuthenticatorSender(sender, message.requestKey)) return;
         sendRequestToWindow(message.requestKey, sender, sendResponse);
         return true; // async response
     }
 
     // Completion or failure reported by an authenticator window
     if (message.status === "completed" || message.status === "error") {
+        if (!isAuthenticatorSender(sender, message.requestKey)) return;
         // Answer only once done: the window may close itself as soon as we do
-        finishRequest(message).then(() => sendResponse());
+        finishRequest(message, sender).then(() => sendResponse());
         return true;
     }
 
     if (message.status === "failed") {
-        noteFailure(message);
+        if (isAuthenticatorSender(sender, message.requestKey)) noteFailure(message, sender);
         return;
     }
 
