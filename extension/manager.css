@@ -101,6 +101,22 @@ dialog input {
 	white-space: nowrap;
 }
 
+.expanded .credential-value {
+	overflow-wrap: anywhere;
+	white-space: normal;
+}
+
+.show-full {
+	margin-top: 8px;
+	padding: 4px 12px;
+	background: transparent;
+	font-size: 13px;
+}
+
+.show-full:hover {
+	background: var(--surface-hover);
+}
+
 .credential-actions {
 	display: flex;
 	gap: 8px;

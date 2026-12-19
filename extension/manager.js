@@ -16,6 +16,24 @@ const storage =
 
 let credentials = [];
 
+// Key IDs of the cards showing their full values
+const expandedCards = new Set();
+
+
+// One observer for all cards: re-rendering replaces the cards, so it is reset each time
+const overflowObserver = new ResizeObserver(entries => {
+    for (const { target: values } of entries) {
+        const card = values.closest(".credential-card");
+        const toggle = card?.querySelector(".show-full");
+        if (!toggle) continue;
+
+        toggle.hidden =
+            !card.classList.contains("expanded") &&
+            ![...values.querySelectorAll(".credential-value")]
+                .some(v => v.scrollWidth > v.clientWidth);
+    }
+});
+
 
 
 /*
@@ -297,6 +315,9 @@ function renderCredentials() {
     document.getElementById("credentialList");
 
 
+    // The cards are about to be replaced, so drop the old observations
+    overflowObserver.disconnect();
+
     container.innerHTML = "";
 
 
@@ -334,6 +355,9 @@ function renderCredentials() {
             <div class="credential-value" title="${escapeHtml(value)}">${escapeHtml(value)}</div>
         </div>`;
 
+        const valuesId = `credential-values-${index}`;
+        const accountLabel = credential.label || credential.host || "credential";
+
         card.innerHTML =
         `
         <div class="card-head">
@@ -347,11 +371,14 @@ function renderCredentials() {
             </div>
         </div>
         ${secondFactor ? `<div class="badge">Second-factor key, not a passkey. Deleting it breaks this login.</div>` : ""}
-        ${row("User handle", displayUserHandle(credential.userHandle || credential.user_handle))}
-        ${row("Credential ID", credential.keyid || "")}
-        ${row("Created", formatDate(credential.created))}
-        ${row("Last used", formatDate(credential.lastUsed))}
-        ${row("Sign count", credential.signCount || 0)}
+        <div class="credential-values" id="${valuesId}">
+            ${row("User handle", displayUserHandle(credential.userHandle || credential.user_handle))}
+            ${row("Credential ID", credential.keyid || "")}
+            ${row("Created", formatDate(credential.created))}
+            ${row("Last used", formatDate(credential.lastUsed))}
+            ${row("Sign count", credential.signCount || 0)}
+        </div>
+        <button class="btn show-full" aria-expanded="false" aria-controls="${valuesId}" aria-label="Show full values for ${escapeHtml(accountLabel)}" hidden>Show full values</button>
         `;
 
 
@@ -371,6 +398,32 @@ function renderCredentials() {
 
 
         container.appendChild(card);
+
+
+        const toggle = card.querySelector(".show-full");
+
+        const setExpanded = (expanded) => {
+            card.classList.toggle("expanded", expanded);
+            if (expanded) toggle.hidden = false;
+            toggle.setAttribute("aria-expanded", String(expanded));
+            toggle.textContent = expanded ? "Shorten values" : "Show full values";
+            toggle.setAttribute(
+                "aria-label",
+                `${expanded ? "Shorten" : "Show full"} values for ${accountLabel}`
+            );
+        };
+
+        toggle.onclick = () => {
+            const expanded = !card.classList.contains("expanded");
+            if (expanded) expandedCards.add(credential.keyid);
+            else expandedCards.delete(credential.keyid);
+            setExpanded(expanded);
+        };
+
+        if (expandedCards.has(credential.keyid)) setExpanded(true);
+
+        // Depends on the window width, so the shared observer checks again on resize
+        overflowObserver.observe(card.querySelector(".credential-values"));
 
     });
 
@@ -542,7 +595,9 @@ document
         .forEach(card => {
 
             card.style.display =
-            card.innerText
+            [...card.querySelectorAll(".card-title, .card-site, .badge, .credential-value")]
+            .map(part => part.innerText)
+            .join("\n")
             .toLowerCase()
             .includes(text)
             ? ""
