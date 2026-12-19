@@ -6,6 +6,9 @@
  * Modifications by Samveen
  */
 
+document.getElementById('version').textContent =
+	chrome.runtime.getManifest().version;
+
 let options = [
 	'option@development',
 	'option@autoStart',

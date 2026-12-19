@@ -4,7 +4,7 @@
  * Original: Grammatopoulos Athanasios Vasileios (GramThanos)
  * Modifications by Samveen
  */
-const BUILD_VERSION = "0.9.10";
+const BUILD_VERSION = chrome.runtime.getManifest().version;
 console.log(`[Auth] Loaded WebAuthnLinux. Version: ${BUILD_VERSION}`);
 
 // Polyfill
