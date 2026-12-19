@@ -17,7 +17,8 @@
 		}
 	}
 
-	const Browser = chrome || browser;
+	// Without a `browser` namespace, that name can resolve to a page element with this id
+	const Browser = globalThis.browser?.runtime?.id ? globalThis.browser : globalThis.chrome;
 	let config = null;
 	let configWanted = false;
 	// Requests of this page that have no answer yet
@@ -30,7 +31,12 @@
 
 	const relay = (message) => {
 		try {
-			Browser.runtime.sendMessage(message);
+			const sending = Browser.runtime.sendMessage(message);
+			if (sending && typeof sending.catch === "function") {
+				sending.catch(e => {
+					console.error("WebAuthnLinux: Failed to contact background", e);
+				});
+			}
 		} catch (e) {
 			console.error("WebAuthnLinux: Failed to contact background", e);
 		}
@@ -81,10 +87,12 @@
 		});
 	} catch (e) { console.error("WebAuthnLinux: Error in listener", e); }
 
-	Browser.storage.local.get(['option@development', 'option@debugLogging'], (items) => {
+	Browser.storage.local.get(['option@development', 'option@debugLogging']).then((items) => {
 		const enabled = (name) => Boolean(items[name] ?? OPTION_DEFAULTS[name]);
 		config = { enabled: enabled('option@development'), debugLogging: enabled('option@debugLogging') };
 		sendConfig();
+	}).catch(e => {
+		console.error("WebAuthnLinux: Failed to read options", e);
 	});
 
 }());
