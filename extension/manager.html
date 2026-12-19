@@ -37,24 +37,24 @@
 
 
 	<!-- Delete confirmation dialog -->
-	<div id="deleteDialog" class="dialog hidden">
-		<div class="dialog-box">
-			<h2>Delete Credential?</h2>
+	<dialog id="deleteDialog" aria-labelledby="delete-title">
+		<form method="dialog">
+			<h2 id="delete-title">Delete Credential?</h2>
 			<p id="deleteMessage">
 				This credential will be permanently removed.
 			</p>
 			<div class="dialog-buttons">
-				<button id="cancelDelete" class="btn">
+				<button class="btn" value="cancel">
 					Cancel
 				</button>
-				<button id="confirmDelete" class="btn danger">
+				<button class="btn danger" value="ok">
 					Delete
 				</button>
 			</div>
-		</div>
-	</div>
+		</form>
+	</dialog>
 
-<dialog id="renameDialog">
+<dialog id="renameDialog" aria-label="Rename Credential">
     <form method="dialog">
 		<label>
 			Edit Credential Label:<input id="renameInput" type="text">
@@ -62,7 +62,7 @@
 
 		<div class="dialog-buttons">
 			<button class="btn" value="cancel">Cancel</button>
-			<button id="renameOK" class="btn primary" value="ok">Rename</button>
+			<button class="btn primary" value="ok">Rename</button>
 		</div>
 	</form>
 </dialog>

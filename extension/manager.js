@@ -47,7 +47,7 @@ async function loadCredentials() {
                 credential.label = credential.userName;
 
             }
-            else if (/^[\x20-\x7E]+$/.test(decoded)) {
+            else if (handle && /^[\x20-\x7E]+$/.test(decoded)) {
 
                 credential.label = decoded;
 
@@ -69,163 +69,195 @@ async function loadCredentials() {
 }
 
 
+function refreshCredentials() {
+    loadCredentials().catch(e => {
+        console.error("Loading credentials failed:", e);
+
+        const container = document.getElementById("credentialList");
+        if (container) {
+            container.innerHTML = '<div class="empty-message">Could not load credentials.</div>';
+        }
+    });
+}
+
 // Show passkeys registered or used while this page is open
 (typeof browser !== "undefined" ? browser : chrome).storage.onChanged.addListener((changes, area) => {
-    if (area === "local" && changes.system_credentials) loadCredentials();
+    if (area === "local" && changes.system_credentials) refreshCredentials();
 });
 
+
+function base64urlToBytes(value) {
+    return Uint8Array.from(
+        atob(value.replace(/-/g, '+').replace(/_/g, '/')),
+        c => c.charCodeAt(0)
+    );
+}
 
 function decodeUserHandle(value) {
     if (!value) return "(none)";
 
     try {
-        const base64 = value
-        .replace(/-/g, '+')
-        .replace(/_/g, '/');
-
-        const bytes = Uint8Array.from(
-            atob(base64),
-                                      c => c.charCodeAt(0)
-        );
-
-        return new TextDecoder().decode(bytes);
+        return new TextDecoder().decode(base64urlToBytes(value));
 
     } catch (e) {
-        console.error("decodeUserHandle failed:", e, value);
+        console.error("decodeUserHandle failed:", e);
         return value;
     }
 }
 
-function encodeUserHandle(text) {
-    const bytes = new TextEncoder().encode(text);
-
-    let binary = "";
-
-    for (const b of bytes) {
-        binary += String.fromCharCode(b);
-    }
-
-    return btoa(binary)
-    .replace(/\+/g, "-")
-    .replace(/\//g, "_")
-    .replace(/=/g, "");
-}
-
-function askForRename(oldName) {
+// Some browsers do not fire "close" for a form with method="dialog", so the
+// result is also taken from submit and cancel.
+function askDialog(dialog, { onOpen, getValue, defaultOk = false }) {
 
     return new Promise(resolve => {
 
-        const dialog =
-        document.getElementById("renameDialog");
+        let done = false;
 
-        const input =
-        document.getElementById("renameInput");
+        const finish = (value) => {
 
+            if (done) return;
 
-        input.value = oldName;
+            done = true;
+
+            dialog.removeEventListener(
+                "submit",
+                onSubmit
+            );
+
+            dialog.removeEventListener(
+                "cancel",
+                onCancel
+            );
+
+            dialog.removeEventListener(
+                "close",
+                onClose
+            );
+
+            dialog.removeEventListener(
+                "keydown",
+                onKeyDown
+            );
+
+            resolve(value);
+
+        };
+
+        const onSubmit = (event) => {
+
+            event.preventDefault();
+
+            const ok =
+            event.submitter?.value === "ok";
+
+            dialog.close(ok ? "ok" : "cancel");
+
+            finish(getValue(ok));
+
+        };
+
+        const onCancel = (event) => {
+
+            event.preventDefault();
+
+            dialog.close("cancel");
+
+            finish(getValue(false));
+
+        };
+
+        const onClose = () => {
+
+            finish(getValue(dialog.returnValue === "ok"));
+
+        };
+
+        const onKeyDown = (event) => {
+
+            // Enter in the rename input confirms; leave button activation alone
+            if (!defaultOk || event.key !== "Enter" || event.isComposing) return;
+            if (event.target instanceof HTMLButtonElement) return;
+
+            event.preventDefault();
+
+            dialog.close("ok");
+
+            finish(getValue(true));
+
+        };
+
+        dialog.addEventListener(
+            "submit",
+            onSubmit
+        );
+
+        dialog.addEventListener(
+            "cancel",
+            onCancel
+        );
+
+        dialog.addEventListener(
+            "close",
+            onClose
+        );
+
+        dialog.addEventListener(
+            "keydown",
+            onKeyDown
+        );
 
         // Escape leaves the value of the last time the dialog was closed
         dialog.returnValue = "";
 
-
+        onOpen();
         dialog.showModal();
 
+    });
 
-        dialog.addEventListener(
-            "close",
-            function handler() {
-
-                dialog.removeEventListener(
-                    "close",
-                    handler
-                );
+}
 
 
-                if (dialog.returnValue === "ok") {
+function askForRename(oldName) {
 
-                    resolve(input.value);
+    const dialog =
+    document.getElementById("renameDialog");
 
-                }
-                else {
+    const input =
+    document.getElementById("renameInput");
 
-                    resolve(null);
+    return askDialog(dialog, {
 
-                }
+        onOpen: () => {
+            input.value = oldName;
+        },
 
-            }
-        );
+        getValue: (ok) => ok ? input.value : null,
+
+        defaultOk: true
 
     });
+
 }
 
 
 function askForDelete(message) {
 
-    return new Promise(resolve => {
+    const dialog =
+    document.getElementById("deleteDialog");
 
-        const dialog =
-        document.getElementById("deleteDialog");
+    const text =
+    document.getElementById("deleteMessage");
 
-        const text =
-        document.getElementById("deleteMessage");
+    return askDialog(dialog, {
 
-        const confirmButton =
-        document.getElementById("confirmDelete");
+        onOpen: () => {
+            text.textContent = message;
+        },
 
-        const cancelButton =
-        document.getElementById("cancelDelete");
-
-
-        text.textContent = message;
-
-
-        const cleanup = () => {
-
-            dialog.classList.add("hidden");
-
-            confirmButton.removeEventListener(
-                "click",
-                confirmHandler
-            );
-
-            cancelButton.removeEventListener(
-                "click",
-                cancelHandler
-            );
-        };
-
-
-        const confirmHandler = () => {
-
-            cleanup();
-            resolve(true);
-
-        };
-
-
-        const cancelHandler = () => {
-
-            cleanup();
-            resolve(false);
-
-        };
-
-
-        confirmButton.addEventListener(
-            "click",
-            confirmHandler
-        );
-
-
-        cancelButton.addEventListener(
-            "click",
-            cancelHandler
-        );
-
-
-        dialog.classList.remove("hidden");
+        getValue: (ok) => ok
 
     });
+
 }
 
 function displayUserHandle(value) {
@@ -233,27 +265,25 @@ function displayUserHandle(value) {
     if (!value)
         return "(none)";
 
-    const bytes = Uint8Array.from(
-        atob(
-            value.replace(/-/g, '+').replace(/_/g, '/')
-        ),
-        c => c.charCodeAt(0)
-    );
-
-    const text =
-    new TextDecoder().decode(bytes);
+    try {
+        const bytes = base64urlToBytes(value);
+        const text = new TextDecoder().decode(bytes);
 
 
-    if (/^[\x20-\x7E]+$/.test(text)) {
-        return text;
+        if (/^[\x20-\x7E]+$/.test(text)) {
+            return text;
+        }
+
+
+        return "(binary) " +
+        Array.from(bytes.slice(0,16))
+        .map(b => b.toString(16).padStart(2,"0"))
+        .join("") +
+        "...";
+
+    } catch {
+        return "(invalid)";
     }
-
-
-    return "(binary) " +
-    Array.from(bytes.slice(0,16))
-    .map(b => b.toString(16).padStart(2,"0"))
-    .join("") +
-    "...";
 }
 
 
@@ -354,12 +384,16 @@ function renderCredentials() {
 
 function updateStoredCredentials(change) {
 
-    return navigator.locks.request("system_credentials", async () => {
+    const update = async () => {
         const result = await storage.get("system_credentials");
         const list = result.system_credentials || [];
         change(list);
         await storage.set({ system_credentials: list });
-    });
+    };
+
+    return navigator.locks
+        ? navigator.locks.request("system_credentials", update)
+        : update();
 
 }
 
@@ -391,13 +425,11 @@ async function deleteCredential(index) {
 
 
 
+    // The storage listener refreshes the list
     await updateStoredCredentials(list => {
         const i = list.findIndex(item => item.keyid === credential.keyid);
         if (i >= 0) list.splice(i, 1);
     });
-
-
-    await loadCredentials();
 
 }
 
@@ -425,22 +457,17 @@ async function renameCredential(index) {
         return;
 
 
-    console.log("RENAME LABEL INPUT:", newName);
-
-
     if (!newName || newName.trim() === "") {
         alert("Label cannot be empty");
         return;
     }
 
 
+    // The storage listener refreshes the list
     await updateStoredCredentials(list => {
         const entry = list.find(item => item.keyid === credential.keyid);
         if (entry) entry.label = newName.trim();
     });
-
-
-    await loadCredentials();
 
 }
 
@@ -455,16 +482,20 @@ function formatDate(value) {
     if (!value)
         return "Unknown";
 
+    const date = new Date(value);
+
+    if (Number.isNaN(date.getTime()))
+        return String(value);
+
 
     try {
 
-        return new Date(value)
-        .toLocaleString();
+        return date.toLocaleString();
 
     }
     catch {
 
-        return value;
+        return String(value);
 
     }
 
@@ -526,11 +557,11 @@ document
 
 document
 .getElementById("refreshButton")
-?.addEventListener("click", loadCredentials);
+?.addEventListener("click", refreshCredentials);
 
 
 /*
  * Start
  */
 
-loadCredentials();
+refreshCredentials();
