@@ -76,6 +76,18 @@ const debugLog = (message, ...args) => {
     }
 };
 
+// Long origins are scrolled to the end: the registrable domain is what matters
+const scrollOriginToEnd = () => {
+    const originLine = document.getElementById('origin');
+    if (!originLine) return;
+
+    originLine.scrollTop = originLine.scrollHeight;
+    // Reachable by keyboard only if there is something to scroll
+    if (originLine.scrollHeight > originLine.clientHeight) originLine.tabIndex = 0;
+    else originLine.removeAttribute('tabindex');
+};
+window.addEventListener('resize', scrollOriginToEnd);
+
 // NATIVE MESSAGING INTEGRATION
 // Instead of navigator.credentials, we talk to the native python host
 const getMasterKeyFromNativeHost = async () => {
@@ -216,6 +228,8 @@ const handleMessage = async (request, sender, sendResponse) => {
     originLine.textContent = parsed.host;
     // Long names get a smaller font. They are never shortened: the end tells who it is
     originLine.classList.toggle('long', parsed.host.length > 24);
+    originLine.title = parsed.host;
+    requestAnimationFrame(scrollOriginToEnd);
 
     // Let the browser handle it instead, e.g. with a security key or phone
     const useBrowser = () => chrome.runtime.sendMessage(
