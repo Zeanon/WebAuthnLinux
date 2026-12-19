@@ -301,7 +301,7 @@ function renderCredentials() {
         const row = (name, value) => `
         <div class="credential-row">
             <div class="credential-label">${name}</div>
-            <div class="credential-value">${escapeHtml(value)}</div>
+            <div class="credential-value" title="${escapeHtml(value)}">${escapeHtml(value)}</div>
         </div>`;
 
         card.innerHTML =
