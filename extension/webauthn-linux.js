@@ -306,16 +306,15 @@ window.WebAuthnLinux = window.WebAuthnLinux || ((cWindow, credentials, PKCredent
 
 		serialize: function (obj) {
 			let parseObject = function (value) {
-				if (
-					value instanceof Int8Array || value instanceof Uint8Array ||
-					value instanceof Uint8ClampedArray || value instanceof Int16Array ||
-					value instanceof Uint16Array || value instanceof Int32Array ||
-					value instanceof Uint32Array || value instanceof Float32Array ||
-					value instanceof Float64Array || value instanceof ArrayBuffer
-				) {
+				// Any kind of buffer becomes its bytes, also a DataView or one from another frame
+				const isView = ArrayBuffer.isView(value);
+				if (isView || Object.prototype.toString.call(value) === '[object ArrayBuffer]') {
+					const bytes = isView
+						? new Uint8Array(value.buffer, value.byteOffset, value.byteLength)
+						: new Uint8Array(value);
 					return {
-						constructor: value.constructor.name,
-						data: Array.apply([], value instanceof ArrayBuffer ? new Uint8Array(value) : value),
+						constructor: isView ? 'Uint8Array' : 'ArrayBuffer',
+						data: Array.from(bytes),
 						flag: 'FLAG_TYPED_ARRAY'
 					};
 				}
