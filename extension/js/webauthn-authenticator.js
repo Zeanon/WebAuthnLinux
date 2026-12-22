@@ -491,7 +491,10 @@ window.AuthnDevice = (function (localURL) {
 			throw new Error('No challenge was given');
 		}
 
-		let pubKeyCredParams = options.publicKey.pubKeyCredParams;
+		// Without a list the standard says to assume ES256 and RS256
+		let pubKeyCredParams = options.publicKey.pubKeyCredParams?.length
+			? options.publicKey.pubKeyCredParams
+			: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }];
 		// Testing: Algorithm
 		if (Number.isInteger(this.testing.algorithm)) {
 			pubKeyCredParams = [{ alg: this.testing.algorithm, type: 'public-key' }];
