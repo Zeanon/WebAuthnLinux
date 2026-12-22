@@ -15,11 +15,16 @@ fi
 echo -n "[2] Checking enrolled fingerprints for $USER... "
 if command -v fprintd-list >/dev/null 2>&1; then
     FPRINT_LIST=$(fprintd-list "$USER" 2>&1)
-    if [[ "$FPRINT_LIST" == *"No fingerprints enrolled"* ]]; then
+    FPRINT_STATUS=$?
+    if [[ "$FPRINT_LIST" == *"has no fingers enrolled"* ]]; then
         echo "NONE ENROLLED"
         echo "    -> Enroll with: fprintd-enroll"
-    else
+    elif [[ $FPRINT_STATUS -eq 0 && "$FPRINT_LIST" == *" - #"* ]]; then
         echo "FOUND"
+        echo "    -> $FPRINT_LIST"
+    else
+        # No reader, no fprintd service and the like
+        echo "CHECK FAILED"
         echo "    -> $FPRINT_LIST"
     fi
 else
