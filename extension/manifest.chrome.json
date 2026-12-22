@@ -48,21 +48,6 @@
 		"storage",
 		"nativeMessaging"
 	],
-	"web_accessible_resources": [
-		{
-			"resources": [
-				"js/webauthn-authenticator.js",
-				"js/webauthn-tools.js",
-				"js/cbor.js",
-				"js/falcon.js",
-				"js/falcon.wasm"
-			],
-			"matches": [
-				"https://*/*",
-				"http://*/*"
-			]
-		}
-	],
 	"manifest_version": 3,
 	"content_security_policy": {
 		"extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"

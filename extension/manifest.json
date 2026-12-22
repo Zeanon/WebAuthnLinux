@@ -51,21 +51,6 @@
 		"storage",
 		"nativeMessaging"
 	],
-	"web_accessible_resources": [
-		{
-			"resources": [
-				"js/webauthn-authenticator.js",
-				"js/webauthn-tools.js",
-				"js/cbor.js",
-				"js/falcon.js",
-				"js/falcon.wasm"
-			],
-			"matches": [
-				"https://*/*",
-				"http://*/*"
-			]
-		}
-	],
 	"manifest_version": 3,
 	"minimum_chrome_version": "121",
 	"content_security_policy": {
