@@ -249,21 +249,60 @@ window.WebAuthnLinux = window.WebAuthnLinux || ((cWindow, credentials, PKCredent
 
 		instances: [],
 
+		// The browser takes any iterable as a list, but some can only be read once.
+		// So read them here and use the arrays everywhere, without changing the site's objects.
+		withArrays: function (options) {
+			const publicKey = options?.publicKey;
+			if (!publicKey) return options;
+
+			const toArray = value => !Array.isArray(value) && typeof value === 'object'
+				&& typeof value?.[Symbol.iterator] === 'function' ? Array.from(value) : value;
+			const override = (object, changes) => Object.create(object, Object.fromEntries(
+				Object.entries(changes).map(([name, value]) => [name, { value, enumerable: true }])));
+
+			const changes = {};
+			for (const name of ['pubKeyCredParams', 'allowCredentials', 'excludeCredentials', 'hints', 'attestationFormats']) {
+				const original = publicKey[name];
+				const list = toArray(original);
+				if (!Array.isArray(list)) continue;
+				const items = Array.from(list, item => {
+					const transports = toArray(item?.transports);
+					return transports === item?.transports ? item : override(item, { transports });
+				});
+				if (list !== original || items.some((item, i) => item !== list[i])) changes[name] = items;
+			}
+			return Object.keys(changes).length
+				? override(options, { publicKey: override(publicKey, changes) })
+				: options;
+		},
+
 		// Substitute WebAuthn functions
 		create: function (options) {
+			try {
+				options = this.withArrays(options);
+			} catch (e) {
+				// Like the browser, reject instead of throwing at the caller
+				return Promise.reject(e);
+			}
 			if (!options?.publicKey
 				// The site adds a passkey silently after a password login: no window for that
 				|| options.mediation === 'conditional'
 				// The site asks for a security key or phone, which only the browser can reach
 				|| options.publicKey.authenticatorSelection?.authenticatorAttachment === 'cross-platform') {
-				return this.WebAuthn.create.apply(this.WebAuthn.scope, arguments);
+				return this.WebAuthn.create.call(this.WebAuthn.scope, options);
 			}
 			return this.takeOver('create', options);
 		},
 		get: function (options) {
+			try {
+				options = this.withArrays(options);
+			} catch (e) {
+				// Like the browser, reject instead of throwing at the caller
+				return Promise.reject(e);
+			}
 			// Passkey autofill belongs to the browser, which also handles aborting it
 			if (!options?.publicKey || options.mediation === 'conditional' || this.onlySecurityKeys(options.publicKey)) {
-				return this.WebAuthn.get.apply(this.WebAuthn.scope, arguments);
+				return this.WebAuthn.get.call(this.WebAuthn.scope, options);
 			}
 			return this.takeOver('get', options);
 		},
@@ -318,7 +357,7 @@ window.WebAuthnLinux = window.WebAuthnLinux || ((cWindow, credentials, PKCredent
 						flag: 'FLAG_TYPED_ARRAY'
 					};
 				}
-				else if (value instanceof Array) {
+				else if (Array.isArray(value)) {
 					return value.map(parseObject);
 				}
 				else if (typeof value === 'object' && value !== null) {
