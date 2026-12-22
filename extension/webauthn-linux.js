@@ -252,6 +252,8 @@ window.WebAuthnLinux = window.WebAuthnLinux || ((cWindow, credentials, PKCredent
 		// Substitute WebAuthn functions
 		create: function (options) {
 			if (!options?.publicKey
+				// The site adds a passkey silently after a password login: no window for that
+				|| options.mediation === 'conditional'
 				// The site asks for a security key or phone, which only the browser can reach
 				|| options.publicKey.authenticatorSelection?.authenticatorAttachment === 'cross-platform') {
 				return this.WebAuthn.create.apply(this.WebAuthn.scope, arguments);
