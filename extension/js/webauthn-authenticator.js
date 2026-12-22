@@ -44,8 +44,6 @@ window.AuthnDevice = (function (localURL) {
 		this.masterkey = null;
 		this.masterkeysalt = new Uint8Array(16).buffer;
 		this.legacyMasterkeySalt = null;
-		this.caPrivateKeyJwk = null;
-		this.caPrivateKey = null;
 		this.legacyDerivedKey = null;
 
 		// Counter timer
@@ -107,12 +105,6 @@ window.AuthnDevice = (function (localURL) {
 			this.askmasterkey = true;
 			this.clearMasterKey();
 		}
-	};
-
-	// Set CA Private Key for Attestation
-	AuthnDevice.prototype.setCaPrivateKey = function (jwk) {
-		this.caPrivateKeyJwk = jwk;
-		this.caPrivateKey = null;
 	};
 
 	// Set the relay party URL if not by the options
@@ -632,61 +624,17 @@ window.AuthnDevice = (function (localURL) {
 			'authData': authData
 		};
 
-		// Generate surrogate basic attestation
-		if (options.publicKey.attestation && (options.publicKey.attestation == 'indirect' || options.publicKey.attestation == 'direct')) {
-			// Generate signature
+		// Self attestation only: a certificate from a key of this installation would
+		// let sites recognise the user across each other
+		if (['indirect', 'direct', 'enterprise'].includes(options.publicKey.attestation)) {
 			let client_data_hash = new Uint8Array(await crypto.subtle.digest('SHA-256', client_data));
 			let signatureData = this._concatUint8Arrays(authData, client_data_hash);
-			let signature = await Algorithms.Sign(this.private_key, signatureData, this.public_key);
-
-			//let signature = await crypto.subtle.sign({name: 'ECDSA', hash: 'SHA-256'}, this.private_key, signatureData);
-			// Convert signature
-			//signature = [... ans1.parseSignatureECDSA(signature)];
 
 			attestation_object.fmt = 'packed';
 			attestation_object.attStmt = {
 				'alg': Algorithms.CryptoKey2Code(this.private_key),
-				'sig': signature
+				'sig': await Algorithms.Sign(this.private_key, signatureData, this.public_key)
 			};
-
-			// If direct generate certificate
-			if (options.publicKey.attestation == 'direct') {
-
-				if (!this.caPrivateKey && this.caPrivateKeyJwk) {
-					this.caPrivateKey = await window.crypto.subtle.importKey("jwk", this.caPrivateKeyJwk, { name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign']);
-				}
-
-				if (!this.caPrivateKey) {
-					throw new Error('CA Private Key is required for direct attestation but not set.');
-				}
-
-				let caPrivateKey = this.caPrivateKey;
-
-				// Generate Certificate
-				let cert = await ans1.generateCertificate({
-					indentifier: 424242424242,
-					// Issued by
-					issuedBy: {
-						countryName: 'IN',
-						organizationName: 'WebAuthnLinux',
-						commonName: 'WebAuthnLinux Fingerprint Bridge CA',
-					},
-					// Issued to
-					issuedTo: {
-						countryName: 'IN', // Subject-C: ISO 3166 code specifying the country where the Authenticator vendor is incorporated
-						organizationName: 'WebAuthnLinux', // Subject-O: Legal name of the Authenticator vendor
-						organizationalUnitName: 'Authenticator Attestation', // Subject-OU: Literal string "Authenticator Attestation"
-						commonName: 'WebAuthnLinux Fingerprint Bridge', // Subject-CN: A string of the vendor’s choosing
-					},
-
-					// AAGUID
-					aaguid: this._getAAGUID(),
-
-				}, this.public_key, caPrivateKey);
-
-				// Add certificate on responce
-				attestation_object.attStmt.x5c = [cert];
-			}
 		}
 
 		// Clear master key if not needed
@@ -1144,227 +1092,6 @@ window.AuthnDevice = (function (localURL) {
 
 	// ASN.1 / DER
 	let ans1 = {
-		// Tag length integer encoding
-		intToLength: function (n) {
-			// http://luca.ntop.org/Teaching/Appunti/asn1.html
-			// If simple form, just return
-			if (n < 128) return [n];
-
-			// Initial array of bytes
-			let value = [];
-			// Convert number to hex
-			n = n.toString(16);
-			// Pad hex with zero if needed
-			if (n.length % 2 != 0) n = '0' + n;
-			// Split stream to bytes
-			n = n.match(/.{1,2}/g);
-
-			// Convert hex strings to bytes and add them on array
-			for (let i = 0; i < n.length; i++) {
-				value.push(parseInt(n[i], 16));
-			}
-
-			// First byte has it's first bit to 1 and then the number of bytes following
-			value.unshift(128 + value.length);
-			return value;
-		},
-
-		// Concatenete 2 Uint8Arrays
-		concatUint8Array: function (a, b) {
-			var c = new Uint8Array(a.length + b.length);
-			c.set(a);
-			c.set(b, a.length);
-			return c;
-		},
-
-		tagDER: function (type, value) {
-			if (typeof type === 'string') {
-				switch (type) {
-					case 'OBJECT-IDENTIFIER': type = 0x06; break;
-					case 'BIT-STRING': type = 0x03; break;
-					case 'OCTET-STRING': type = 0x04; break;
-					default: new Error('Unknown type "' + type + '"');
-				}
-			}
-			return this.concatUint8Array(
-				new Uint8Array([type, ... this.intToLength(value.length)]),
-				value
-			);
-		},
-
-		// Parse javascript object to ANS.1/DER
-		objectToDER: function (obj) {
-			// Byte arrays are keept as it is
-			if (obj instanceof Uint8Array) {
-				return obj;
-			}
-
-			// Arrays are converted to SEQUENCEs
-			else if (obj instanceof Array) {
-				let value = new Uint8Array([]);
-				// Convert each item and concat them
-				for (let i = 0; i < obj.length; i++) {
-					value = this.concatUint8Array(value, this.objectToDER(obj[i]));
-				}
-				return this.tagDER(0x30, value);
-			}
-
-			// Sets are converted to SETs
-			else if (obj instanceof Set) {
-				let value = new Uint8Array([]);
-				// Convert each item and concat them
-				obj.forEach(item => {
-					value = this.concatUint8Array(value, this.objectToDER(item));
-				});
-				return this.tagDER(0x31, value);
-			}
-
-			// Strings are used from multiple types in the form of `TYPE{VALUE}`
-			else if (typeof obj === 'string') {
-
-				// OBJECT IDENTIFIER
-				if (obj.match(/^OBJECT-IDENTIFIER{[0-9\.]+}$/i)) {
-					// https://stackoverflow.com/questions/5929050/how-does-asn-1-encode-an-object-identifier
-					obj = obj.substring(18, obj.length - 1).split('.');
-					let prefix = parseInt(obj.shift(), 10) * 40 + parseInt(obj.shift(), 10);
-					let value = [];
-					obj.forEach(n => {
-						n = parseInt(n, 10).toString(2);
-						while (n.length % 7 != 0) n = '0' + n;
-						n = n.match(/.{1,7}/g);
-						for (let i = 0; i < n.length; i++) {
-							value.push(parseInt((i < n.length - 1 ? '1' : '0') + n[i], 2));
-						}
-					});
-					value.unshift(prefix);
-					value.unshift(... this.intToLength(value.length));
-					value.unshift(0x06);
-
-					return new Uint8Array(value);
-				}
-
-				else if (obj.match(/^BIT-STRING-HEX{[0-9A-F ]+}$/i)) {
-					obj = obj.substring(15, obj.length - 1).replace(/\s+/g, '');
-					if (obj.length % 2 !== 0) obj += '0' + obj;
-
-					let value = [];
-					obj = obj.match(/.{1,2}/g);
-					for (let i = 0; i < obj.length; i++) {
-						value.push(parseInt(obj[i], 16));
-					}
-
-					value.unshift(... this.intToLength(value.length));
-					value.unshift(0x03);
-
-					return new Uint8Array(value);
-				}
-
-				else if (obj.match(/^BIT-STRING-BIN{[0-1 ]+}$/i)) {
-					obj = obj.substring(15, obj.length - 1).replace(/\s+/g, '');
-					while (obj.length % 8 !== 0) obj += '0' + obj;
-
-					let value = [];
-					obj = obj.match(/.{1,8}/g);
-					for (let i = 0; i < obj.length; i++) {
-						value.push(parseInt(obj[i], 2));
-					}
-
-					value.unshift(... this.intToLength(value.length));
-					value.unshift(0x03);
-
-					return new Uint8Array(value);
-				}
-
-				else if (obj.match(/^OCTET-STRING{.+}$/i)) {
-					obj = obj.substring(13, obj.length - 1);
-					let value = obj.split('').map(function (c) { return c.charCodeAt(0); });
-					value.unshift(0x04, ... this.intToLength(value.length));
-					return new Uint8Array(value);
-				}
-
-				else if (obj.match(/^OCTET-STRING-HEX{[0-9A-F ]+}$/i)) {
-					obj = obj.substring(17, obj.length - 1).replace(/\s+/g, '');
-					if (obj.length % 2 !== 0) obj += '0' + obj;
-
-					let value = [];
-					obj = obj.match(/.{1,2}/g);
-					for (let i = 0; i < obj.length; i++) {
-						value.push(parseInt(obj[i], 16));
-					}
-
-					value.unshift(0x04, ... this.intToLength(value.length));
-					return new Uint8Array(value);
-				}
-
-				else if (obj.match(/^UTF8{.+}$/i)) {
-					obj = obj.substring(5, obj.length - 1);
-					let value = obj.split('').map(function (c) { return c.charCodeAt(0); });
-					value.unshift(0x0C, ... this.intToLength(value.length));
-					return new Uint8Array(value);
-				}
-
-				else {
-					let value = obj.split('').map(function (c) { return c.charCodeAt(0); });
-					value.unshift(0x13, ... this.intToLength(value.length));
-					return new Uint8Array(value);
-				}
-			}
-
-			// Integer numbers encoding
-			else if (typeof obj === 'number' && Number.isInteger(obj)) {
-				number = obj.toString(16);
-				if (number.length % 2 != 0) number = '0' + number;
-				var value = [];
-				for (var i = 0, len = number.length; i < len; i += 2) {
-					value.push(parseInt(number.substring(i, i + 2), 16));
-				}
-				return this.concatUint8Array(new Uint8Array([0x02, ... this.intToLength(value.length)]), value);
-			}
-
-			// Null value encoding
-			else if (obj === null) {
-				return new Uint8Array([0x05, 0x00]);
-			}
-
-			// Date convert to UTCTime or GeneralizedTime
-			// https://www.obj-sys.com/asn1tutorial/node14.html
-			else if (obj instanceof Date) {
-				let value = obj.toISOString().replace(/(\-|:|T|\.000)/g, '');
-				value = value.split('').map(function (c) { return c.charCodeAt(0); });
-
-				// If year starts with 20
-				if (value[0] === '2' && value[1] === '0') {
-					// Remove 20
-					value.shift()
-					value.shift()
-					// Add UTCTime code
-					value.unshift(0x17, ... this.intToLength(value.length));
-				}
-				else {
-					// Add GeneralizedTime code
-					value.unshift(0x18, ... this.intToLength(value.length));
-				}
-				return new Uint8Array(value);
-			}
-
-			// Boolean value encoding
-			else if (typeof obj === 'boolean') {
-				if (obj) return new Uint8Array([0x01, 0x01, 0xFF]);
-				else return new Uint8Array([0x01, 0x01, 0x00]); // I haven't checked if this is correct
-			}
-
-			// Custom code object
-			else if (obj instanceof Object && obj.hasOwnProperty('tag') && obj.hasOwnProperty('val')) {
-				let value = this.objectToDER(obj.val);
-				return this.tagDER(obj.tag, value);
-			}
-
-			// Anything else is unknown
-			//console.log('unknown value', obj);
-			//return new Uint8Array([]);
-			throw new Error('Unknown value. Failed to encode it.');
-		},
-
 		// ECDSA signature P1363 To ANS.1/DER
 		parseSignatureECDSA: function (signature) {
 			// Based on code from https://stackoverflow.com/a/53999909
@@ -1413,107 +1140,6 @@ window.AuthnDevice = (function (localURL) {
 
 			// Parse hex to ArrayBuffer
 			return signatureDER;
-		},
-
-		// Generate a certificate for authenticator
-		generateCertificate: async function (info, publicKey, caPrivateKey) {
-			//if (!caPrivateKey || !caPrivateKey.algorithm || caPrivateKey.algorithm.name !== 'RSASSA-PKCS1-v1_5') {
-			//	throw new Error('Only RSASSA-PKCS1-v1_5 keys are supported as a CA');
-			//}
-			if (!caPrivateKey || !caPrivateKey.algorithm || caPrivateKey.algorithm.name !== 'ECDSA') {
-				throw new Error('Only ECDSA keys are supported as a CA');
-			}
-
-			// Generate TBS Certificate
-			let tbs = this.objectToDER([
-				// Version
-				{ tag: 0xA0, val: 0x02 },
-				info.indentifier,	// Indentifier
-
-				//['OBJECT-IDENTIFIER{1.2.840.113549.1.1.11}'], // sha256WithRSAEncryption
-				['OBJECT-IDENTIFIER{1.2.840.10045.4.3.2}'], // ecdsaWithSHA256
-
-				// Issuer Field
-				[
-					// countryName
-					new Set([['OBJECT-IDENTIFIER{2.5.4.6}', info.issuedBy.countryName]]),
-					// organizationName
-					new Set([['OBJECT-IDENTIFIER{2.5.4.10}', 'UTF8{' + info.issuedBy.organizationName + '}']]),
-					// commonName
-					new Set([['OBJECT-IDENTIFIER{2.5.4.3}', info.issuedBy.commonName]])
-				],
-				// Dates
-				[
-					new Date('2021-01-01T00:00:00.000+02:00'),
-					new Date('2121-01-01T00:00:00.000+02:00')
-				],
-				// Subject field
-				[
-					// countryName
-					new Set([['OBJECT-IDENTIFIER{2.5.4.6}', info.issuedTo.countryName]]),
-					// organizationName
-					new Set([['OBJECT-IDENTIFIER{2.5.4.10}', 'UTF8{' + info.issuedTo.organizationName + '}']]),
-					// organizationalUnitName
-					new Set([['OBJECT-IDENTIFIER{2.5.4.11}', 'UTF8{' + info.issuedTo.organizationalUnitName + '}']]),
-					// commonName
-					new Set([['OBJECT-IDENTIFIER{2.5.4.3}', 'UTF8{' + info.issuedTo.commonName + '}']])
-				],
-
-				// Public Key in SubjectPublicKeyInfo format
-				//[
-				//	[
-				//		'OBJECT-IDENTIFIER{1.2.840.10045.2.1}', // ecPublicKey
-				//		'OBJECT-IDENTIFIER{1.2.840.10045.3.1.7}' // prime256v1
-				//	],
-				//	'BIT-STRING-HEX{xx xx xx xx}'
-				//],
-				new Uint8Array(await crypto.subtle.exportKey('spki', publicKey)),
-
-				{
-					tag: 0xA3,
-					val: [
-						[ // If the related attestation root certificate is used for multiple authenticator models
-							'OBJECT-IDENTIFIER{1.3.6.1.4.1.45724.1.1.4}', // id-fido-gen-ce-aaguid
-							//'OCTET-STRING-HEX{04 10 14 9A 20 21 8E F6 41 33 96 B8 81 F8 D5 B7 F1 F5}', // AAGUID
-							this.tagDER('OCTET-STRING', this.tagDER('OCTET-STRING', info.aaguid))
-						],
-						[ // Transport extension fidoU2FTransports
-							'OBJECT-IDENTIFIER{1.3.6.1.4.1.45724.2.1.1}',
-							'OCTET-STRING-HEX{03 02 05 20}' // USB-internal
-						],
-						[ // Basic Constraints
-							'OBJECT-IDENTIFIER{2.5.29.19}',
-							true,
-							'OCTET-STRING-HEX{30 00}'
-						]
-					]
-				}
-			]);
-
-			// Sign TBS
-			// https://security.stackexchange.com/questions/142635/how-is-a-digital-signature-of-a-x-509-generated
-
-			//let signature = new Uint8Array(await crypto.subtle.sign(caPrivateKey.algorithm, caPrivateKey, tbs));
-			//console.log(caPrivateKey.algorithm);
-			let signature = new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, caPrivateKey, tbs));
-
-			//console.log('signature', signature, signature.length);
-
-			// Generate certificate
-			let certificate = this.objectToDER([
-				tbs,
-
-				//// sha256WithRSAEncryption
-				//['OBJECT-IDENTIFIER{1.2.840.113549.1.1.11}', null],
-				//this.tagDER('BIT-STRING', signature)
-
-				// ecdsaWithSHA256
-				['OBJECT-IDENTIFIER{1.2.840.10045.4.3.2}'],
-				this.tagDER('BIT-STRING', this.concatUint8Array(new Uint8Array([0x00]), this.parseSignatureECDSA(signature)))
-			]);
-
-			//return this.tagDER('BIT-STRING', signature);
-			return certificate;
 		}
 	};
 

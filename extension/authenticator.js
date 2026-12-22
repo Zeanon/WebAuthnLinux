@@ -10,7 +10,7 @@ console.log(`[Auth] Loaded WebAuthnLinux. Version: ${BUILD_VERSION}`);
 // Polyfill
 window.authnTools = window.authnTools || {};
 
-// Windows opened at the same time must not each create their own salt and CA key
+// Windows opened at the same time must not each create their own salt
 const initAuthenticator = () => navigator.locks.request('extension_identity', setupAuthenticator);
 
 const setupAuthenticator = async () => {
@@ -27,7 +27,7 @@ const setupAuthenticator = async () => {
             return result.system_credentials || [];
         }
     };
-    const result = await chrome.storage.local.get(['system_credentials', 'option@debugLogging', 'extension_salt', 'extension_ca_key', 'option@autoStart', 'option@closeDelay']);
+    const result = await chrome.storage.local.get(['system_credentials', 'option@debugLogging', 'extension_salt', 'option@autoStart', 'option@closeDelay']);
 
     // Manage extension salt
     if (result.extension_salt) {
@@ -40,21 +40,8 @@ const setupAuthenticator = async () => {
         await new Promise(r => chrome.storage.local.set({ 'extension_salt': window.authnTools.uint8ArrayToBase64url(salt) }, r));
     }
 
-    // Manage extension CA key
-    if (result.extension_ca_key) {
-        authenticator.setCaPrivateKey(JSON.parse(result.extension_ca_key));
-    } else {
-        // Generate a new P-256 key for attestation
-        console.log('[Auth] Generating unique CA key for this installation...');
-        const keyPair = await window.crypto.subtle.generateKey(
-            { name: 'ECDSA', namedCurve: 'P-256' },
-            true,
-            ['sign']
-        );
-        const jwk = await window.crypto.subtle.exportKey('jwk', keyPair.privateKey);
-        authenticator.setCaPrivateKey(jwk);
-        await new Promise(r => chrome.storage.local.set({ 'extension_ca_key': JSON.stringify(jwk) }, r));
-    }
+    // Older versions stored a key for attestation certificates, which nothing uses now
+    await chrome.storage.local.remove('extension_ca_key');
 
     // Set legacy salt fallback (The original bridge used 16 zeros by default in authenticator.js override)
     const legacySalt = new Uint8Array(16);
